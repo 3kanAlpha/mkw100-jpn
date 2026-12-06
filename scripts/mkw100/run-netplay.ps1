@@ -67,7 +67,10 @@ param(
     # must still run the same race.
     [int]$HangClient = -1,
     [int]$HangAt = 1200,
-    [int]$HangSeconds = 20
+    [int]$HangSeconds = 20,
+    # With -Relay and -Fakes: the fakes take slots 1..Fakes and the other clients come after them, so
+    # a game's own racer is past 12 (racer 12 with -Fakes 11), as for the 13th human of a room.
+    [switch]$HighSlot
 )
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
@@ -105,8 +108,10 @@ $env:MKW100_NETPLAY_RACE_ONLY = if ($RaceOnly) { '1' } else { $null }
 $processes = @()
 $hub = $null
 if (($Lag -gt 0 -or $Loss -gt 0) -and !$Relay) { throw '-Lag and -Loss need -Relay' }
+if ($HighSlot -and (!$Relay -or $Fakes -lt 1)) { throw '-HighSlot needs -Relay and -Fakes' }
 if ($Fakes -gt 0) {
-    $hubArgs = @('-I', (Join-Path $PSScriptRoot 'netplay_hub.py'), '--slots', "$Clients-$($Clients + $Fakes - 1)")
+    $hubSlots = if ($HighSlot) { "1-$Fakes" } else { "$Clients-$($Clients + $Fakes - 1)" }
+    $hubArgs = @('-I', (Join-Path $PSScriptRoot 'netplay_hub.py'), '--slots', $hubSlots)
     if ($Relay) {
         $hubArgs += @('--join', "127.0.0.1:$BasePort")
     } else {
@@ -161,7 +166,8 @@ for ($slot = 0; $slot -lt $Clients; ++$slot) {
             "--netplay-delay=$Delay", '--netplay-name=host')
     } elseif ($Relay) {
         # The slot asked for (the scripted driver's input depends on it); the delay comes from the host.
-        $arguments += @("--netplay-join=127.0.0.1:$BasePort", "--netplay-slot=$slot", "--netplay-name=client$slot")
+        $wireSlot = if ($HighSlot) { $Fakes + $slot } else { $slot }
+        $arguments += @("--netplay-join=127.0.0.1:$BasePort", "--netplay-slot=$wireSlot", "--netplay-name=client$slot")
         foreach ($choice in $Racer) {
             if ($choice -match "^$slot`:(.+)$") { $arguments += "--netplay-racer=$($Matches[1])" }
         }
