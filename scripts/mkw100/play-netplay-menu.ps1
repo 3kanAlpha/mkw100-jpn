@@ -14,18 +14,30 @@
 #   .\scripts\mkw100\play-netplay-menu.ps1 -Windows 2
 #   .\scripts\mkw100\play-netplay-menu.ps1 -Windows 1 -Bot none -OnlinePages
 #   .\scripts\mkw100\play-netplay-menu.ps1 -Windows 1 -Bot worldwide
+#   .\scripts\mkw100\play-netplay-menu.ps1 -Windows 1 -Bot worldwide -FakePlayers 11
+#   .\scripts\mkw100\play-netplay-menu.ps1 -Windows 1 -Bot worldwide-late
+#   .\scripts\mkw100\play-netplay-menu.ps1 -Windows 1 -Bot worldwide -Lobby 127.0.0.1:7200
 #
 # -OnlinePages: the Nintendo WFC button opens the game's own online pages on MKW100's online
 #               (MKW100_NETPLAY_WFC=1, netplay_wfc.cpp) instead of the online panel.
 # -Bot worldwide (sets -OnlinePages): a headless bot that serves the online lobby (UDP 7200) and,
 #               once a window searches Worldwide > VS, goes online itself and joins that room; it
 #               votes, races (the scripted driver) and votes again with the window.
+# -Bot worldwide-late (sets -OnlinePages): two headless bots find each other on Worldwide and race;
+#               the script says when (and beeps). Search Worldwide > VS then: you wait on the search
+#               page while they race, and join them for the next race (a newcomer between races).
+# -FakePlayers N (with a worldwide bot): once a window searches, netplay_hub.py adds N fake players
+#               to the room. They count for the room's start and race as humans (driven by the hub),
+#               but the pages show no one past the room's view of 12 players.
+# -Lobby HOST:PORT (sets -OnlinePages): every game uses that online server instead of a bot's own
+#               lobby, e.g. 127.0.0.1:7200 while Host-OnlineServer.cmd runs on this PC.
 #
+# With a bot, the script stays until the windows close, then stops the bots and fake players.
 # Each run gets a new folder (-Name, or the time). It refuses to start while any game is running.
 param(
     [string]$Name = '',
     [ValidateRange(0, 4)][int]$Windows = 2,
-    [ValidateSet('none', 'join', 'host', 'worldwide')][string]$Bot = 'none',
+    [ValidateSet('none', 'join', 'host', 'worldwide', 'worldwide-late')][string]$Bot = 'none',
     [int]$Port = 7100,
     [string]$Exe = '',
     # A play folder with the runtime DLLs and a Config.toml whose nand_root holds a save with a license.
@@ -33,11 +45,18 @@ param(
     # The bot host's race.
     [string]$Course = '0x08',
     [ValidateRange(2, 255)][int]$Players = 12,
-    [switch]$OnlinePages
+    [switch]$OnlinePages,
+    # Fake players in the window's Worldwide room (a worldwide bot only).
+    [ValidateRange(0, 21)][int]$FakePlayers = 0,
+    # An online server (HOST:PORT) instead of a bot's own lobby.
+    [string]$Lobby = ''
 )
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
 $root = Split-Path $repo -Parent
+$worldwide = $Bot -like 'worldwide*'
+if ($FakePlayers -gt 0 -and !$worldwide) { throw '-FakePlayers needs -Bot worldwide or worldwide-late' }
+if ($Lobby -and $Lobby -notmatch ':\d+$') { $Lobby += ':7200' }
 if (!$Exe) { $Exe = Join-Path $repo 'native-build-win/WiiCompiled.exe' }
 if (!$Stage) { $Stage = Join-Path $root 'MKW100-094/play-094' }
 $configPath = Join-Path $Stage 'UserData/Config.toml'
@@ -54,8 +73,9 @@ if (!$Name) { $Name = 'menu-' + (Get-Date -Format 'MMdd-HHmmss') }
 $out = Join-Path $repo "build-logs/netplay/$Name"
 for ($n = 2; Test-Path $out; ++$n) { $out = Join-Path $repo "build-logs/netplay/$Name-$n" }
 New-Item -ItemType Directory -Force $out | Out-Null
-if ($Bot -eq 'worldwide') { $OnlinePages = $true }
+if ($worldwide -or $Lobby) { $OnlinePages = $true }
 if ($OnlinePages) { $env:MKW100_NETPLAY_WFC = '1' }  # the games started below inherit it
+if ($Lobby) { $env:MKW100_NETPLAY_LOBBY = $Lobby }
 # Every racer's state every 30 race frames in each game's stdout: a play-test's desync can be
 # located afterwards (its first racer and frame). Not part of the race.
 $env:MKW100_TEST_TRACE_EVERY = '30'
@@ -83,37 +103,144 @@ function New-Stage([string]$Dir, [bool]$Bindings) {
     [IO.File]::WriteAllText((Join-Path $Dir 'UserData/Config.toml'), $text, [Text.UTF8Encoding]::new($false))
 }
 
+# A log line of a running game (its stderr file, still open for writing).
+function Test-LogLine([string]$Path, [string]$Text) {
+    if (!(Test-Path -LiteralPath $Path)) { return $false }
+    try {
+        $stream = [IO.File]::Open($Path, 'Open', 'Read', 'ReadWrite')
+        try { return ([IO.StreamReader]::new($stream)).ReadToEnd().Contains($Text) } finally { $stream.Dispose() }
+    } catch { return $false }
+}
+
+# Waits for that line; false once every window closed or after $Seconds.
+function Wait-LogLine([string]$Path, [string]$Text, [int]$Seconds) {
+    $deadline = (Get-Date).AddSeconds($Seconds)
+    while ((Get-Date) -lt $deadline) {
+        if (Test-LogLine $Path $Text) { return $true }
+        if ($windowProcs.Count -gt 0 -and @($windowProcs | Where-Object { !$_.HasExited }).Count -eq 0) { return $false }
+        Start-Sleep -Seconds 1
+    }
+    return $false
+}
+
+# A test tool's Search (lobby protocol 3: header, then SearchBody) to a bot's private lobby: a bot
+# waiting for a searching player (MKW100_NETPLAY_WFC_TEST_WAIT) counts it and goes online. Sent
+# every second until the bot's log says so (its lobby opens only once it settled in its menu).
+function Send-LobbyTrigger([int]$TriggerPort, [string]$BotLog) {
+    $bytes = [byte[]]::new(48)
+    [BitConverter]::GetBytes([uint32]0x4C574B4D).CopyTo($bytes, 0)
+    $bytes[4] = 3     # lobby version
+    $bytes[5] = 1     # Search
+    $bytes[6] = 0xFF  # no aid
+    $bytes[16] = 1    # mode
+    $bytes[17] = 1    # players
+    $bytes[20] = 1    # flags: a test tool (opens no race room)
+    [Text.Encoding]::ASCII.GetBytes('trigger').CopyTo($bytes, 24)  # name: 16 bytes at most
+    $udp = [Net.Sockets.UdpClient]::new()
+    try {
+        for ($i = 0; $i -lt 180; ++$i) {
+            [void]$udp.Send($bytes, $bytes.Length, '127.0.0.1', $TriggerPort)
+            if (Test-LogLine $BotLog 'goes to the online pages') { return $true }
+            Start-Sleep -Seconds 1
+        }
+        return $false
+    } finally { $udp.Close() }
+}
+
+$windowProcs = @()
 for ($n = 0; $n -lt $Windows; ++$n) {
     $dir = Join-Path $out "w$n"
     New-Stage $dir $true
-    Start-Process -FilePath (Join-Path $dir 'WiiCompiled.exe') -WorkingDirectory $dir `
-        -RedirectStandardOutput (Join-Path $dir 'stdout.txt') -RedirectStandardError (Join-Path $dir 'stderr.txt') | Out-Null
+    $windowProcs += Start-Process -FilePath (Join-Path $dir 'WiiCompiled.exe') -WorkingDirectory $dir -PassThru `
+        -RedirectStandardOutput (Join-Path $dir 'stdout.txt') -RedirectStandardError (Join-Path $dir 'stderr.txt')
     Write-Host "window ${n}: $dir"
 }
-if ($Bot -ne 'none') {
-    $dir = Join-Path $out 'bot'
+
+# A headless bot; $Environment: variables only it gets.
+$helpers = @()
+function Start-Bot([string]$BotName, [string[]]$Arguments, [hashtable]$Environment) {
+    $dir = Join-Path $out $BotName
     New-Stage $dir $false
+    foreach ($key in $Environment.Keys) { Set-Item "Env:$key" $Environment[$key] }
+    $process = Start-Process -FilePath (Join-Path $dir 'WiiCompiled.exe') -ArgumentList $Arguments -WorkingDirectory $dir -WindowStyle Hidden -PassThru `
+        -RedirectStandardOutput (Join-Path $dir 'stdout.txt') -RedirectStandardError (Join-Path $dir 'stderr.txt')
+    foreach ($key in $Environment.Keys) { Remove-Item "Env:$key" -ErrorAction SilentlyContinue }
+    Write-Host "${BotName}: $dir"
+    $script:helpers += $process
+}
+
+$triggerPort = 7299  # a waiting bot's private lobby, with -Lobby
+if ($Bot -eq 'worldwide') {
+    # The online pages' own test driver: it waits for a searching player, then taps through to
+    # Worldwide > VS and joins that player's room. Without -Lobby it serves the lobby (UDP 7200)
+    # and counts the window's search there; with -Lobby it serves a private lobby only to count the
+    # trigger the script sends once the window searches, and searches at the server.
+    $environment = @{ MKW100_NETPLAY_WFC_TEST = '1'; MKW100_NETPLAY_WFC_TEST_WAIT = '1' }
+    if ($Lobby) {
+        $environment.MKW100_NETPLAY_LOBBY_SERVE = "$triggerPort"
+        $environment.MKW100_NETPLAY_ROOM_PORT = '7400'
+    } else {
+        $environment.MKW100_NETPLAY_LOBBY_SERVE = '7200'
+    }
+    Start-Bot 'bot' @('--headless', '--boot-menu', '--race-auto', '--netplay-name=bot') $environment
+} elseif ($Bot -eq 'worldwide-late') {
+    # Two bots search at once and race together; the first serves the lobby (without -Lobby).
+    $first = @{ MKW100_NETPLAY_WFC_TEST = '1' }
+    if (!$Lobby) { $first.MKW100_NETPLAY_LOBBY_SERVE = '7200' }
+    Start-Bot 'bot1' @('--headless', '--boot-menu', '--race-auto', '--netplay-name=bot1') $first
+    Start-Sleep -Seconds 5
+    Start-Bot 'bot2' @('--headless', '--boot-menu', '--race-auto', '--netplay-name=bot2') @{ MKW100_NETPLAY_WFC_TEST = '1' }
+} elseif ($Bot -ne 'none') {
     # A player of its own: the main menu (--boot-menu), then the room the way the panel plays it.
     $arguments = @('--race-auto', '--headless', '--lockstep', '--boot-menu', '--netplay-name=bot', '--netplay-auto-races=0')
-    if ($Bot -eq 'worldwide') {
-        # The online pages' own test driver: it serves the lobby, waits for a searching player,
-        # then taps through to Worldwide > VS. The variables reach only this process.
-        $arguments = @('--headless', '--boot-menu', '--race-auto', '--netplay-name=bot')
-        $env:MKW100_NETPLAY_WFC_TEST = '1'
-        $env:MKW100_NETPLAY_WFC_TEST_WAIT = '1'
-        $env:MKW100_NETPLAY_LOBBY_SERVE = '7200'
-    } elseif ($Bot -eq 'join') {
+    if ($Bot -eq 'join') {
         $arguments += "--netplay-auto-join=127.0.0.1:$Port"
     } else {
         $arguments += @("--netplay-auto-host=$Port", '--netplay-auto-start=2', "--netplay-auto-race=${Course}:$Players")
     }
-    Start-Process -FilePath (Join-Path $dir 'WiiCompiled.exe') -ArgumentList $arguments -WorkingDirectory $dir -WindowStyle Hidden `
-        -RedirectStandardOutput (Join-Path $dir 'stdout.txt') -RedirectStandardError (Join-Path $dir 'stderr.txt') | Out-Null
-    Write-Host "bot (${Bot}): $dir"
-    foreach ($name in 'MKW100_NETPLAY_WFC_TEST', 'MKW100_NETPLAY_WFC_TEST_WAIT', 'MKW100_NETPLAY_LOBBY_SERVE') {
-        Remove-Item "Env:$name" -ErrorAction SilentlyContinue
+    Start-Bot 'bot' $arguments @{}
+}
+Write-Host "Logs: $out\<w0|w1|bot...>\stderr.txt (netplay lines) and stdout.txt (race results)"
+
+$windowLog = Join-Path $out 'w0/stderr.txt'
+if ($Bot -eq 'worldwide-late' -and $windowProcs.Count -gt 0) {
+    Write-Host 'Stay in the main menu: the bots find each other and start racing first (about 2 minutes).' -ForegroundColor Yellow
+    if (Wait-LogLine (Join-Path $out 'bot1/stderr.txt') 'race 1 starts from the menu' 480) {
+        Write-Host 'The bots are racing: search now (Nintendo WFC > Worldwide > VS). You join them for their next race.' -ForegroundColor Green
+        [Console]::Beep(880, 300)
+    } else {
+        Write-Host 'The bots did not start racing (see bot1\stderr.txt).' -ForegroundColor Red
     }
 }
-Write-Host "Logs: $out\<w0|w1|bot>\stderr.txt (netplay lines) and stdout.txt (race results)"
+if ($worldwide -and $windowProcs.Count -gt 0 -and (($Lobby -and $Bot -eq 'worldwide') -or $FakePlayers -gt 0)) {
+    if ($Bot -eq 'worldwide') { Write-Host 'In the window: Nintendo WFC > Worldwide > VS.' -ForegroundColor Yellow }
+    if (Wait-LogLine $windowLog 'lobby: searching' 900) {
+        if ($Lobby -and $Bot -eq 'worldwide') {
+            if (Send-LobbyTrigger $triggerPort (Join-Path $out 'bot/stderr.txt')) {
+                Write-Host 'Your game searches: the bot goes online and joins you.'
+            } else {
+                Write-Host 'The bot did not go online (see bot\stderr.txt).' -ForegroundColor Red
+            }
+        }
+        if ($FakePlayers -gt 0) {
+            $lobbyAddress = if ($Lobby) { $Lobby } else { '127.0.0.1:7200' }
+            $script:helpers += Start-Process python -WorkingDirectory $repo -WindowStyle Hidden -PassThru `
+                -ArgumentList @('-I', 'scripts/mkw100/netplay_hub.py', '--lobby', $lobbyAddress, '--players', "$FakePlayers", '--idle-exit', '120') `
+                -RedirectStandardOutput (Join-Path $out 'hub.stdout.txt') -RedirectStandardError (Join-Path $out 'hub.stderr.txt')
+            Write-Host "$FakePlayers fake players join your room (hub.stdout.txt)."
+        }
+    } else {
+        Write-Host 'The window did not search.' -ForegroundColor Red
+    }
+}
 if ($OnlinePages) { Remove-Item Env:MKW100_NETPLAY_WFC -ErrorAction SilentlyContinue }
+if ($Lobby) { Remove-Item Env:MKW100_NETPLAY_LOBBY -ErrorAction SilentlyContinue }
 Remove-Item Env:MKW100_TEST_TRACE_EVERY -ErrorAction SilentlyContinue
+
+# The bots and fake players go with the windows.
+if ($helpers.Count -gt 0 -and $windowProcs.Count -gt 0) {
+    Write-Host 'Close the game window(s) to end; the bots stop with them.'
+    foreach ($process in $windowProcs) { $process.WaitForExit() }
+    foreach ($process in $helpers) { if (!$process.HasExited) { $process.Kill() } }
+    Write-Host 'Stopped the bots.'
+}

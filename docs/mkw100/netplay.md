@@ -546,6 +546,13 @@ Steps, each with a headless test and a play-test:
    server and shows the router and firewall steps (UDP 7200 and 7110-7125). `Play-Online.cmd`
    starts the game with the online pages and the server's address, which it remembers. Not tested
    across the internet yet: that needs a player on another network, with the same version.
+   Play-tests on one PC (`play-netplay-menu.ps1`):
+   - `-Bot worldwide-late`: two bots race first, and the script beeps when to search, to join
+     between races.
+   - `-FakePlayers N`: hub players join once the window searches, for more than 12 humans.
+   - `-Lobby HOST:PORT`: every game uses a separate server. The bot then waits on a private lobby
+     port for the script's trigger, which the script sends once the window searches.
+   With a bot, the script stops the bots and hub when the windows close.
 5. **Friends**: friend codes from our lobby (a code per licence), the friend list, joining a friend's
    room, the friend room page with its host start.
 
