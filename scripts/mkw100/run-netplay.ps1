@@ -61,7 +61,13 @@ param(
     # countdown decides the start boost), so a countdown input lockstep misses desyncs the test.
     [switch]$CountdownInput,
     # Lockstep from the race stage only, as before 02.12.2026 (with -CountdownInput: must desync).
-    [switch]$RaceOnly
+    [switch]$RaceOnly,
+    # Stall recovery: client -HangClient stops at race frame -HangAt for -HangSeconds, sending nothing
+    # (MKW100_NETPLAY_TEST_HANG); through a host (-Relay) the relay drops it after 5 s and every client
+    # must still run the same race.
+    [int]$HangClient = -1,
+    [int]$HangAt = 1200,
+    [int]$HangSeconds = 20
 )
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
@@ -170,11 +176,13 @@ for ($slot = 0; $slot -lt $Clients; ++$slot) {
     # The test link applies in the host's relay, so only client 0 gets it.
     $env:MKW100_NETPLAY_RELAY_LAG = if ($slot -eq 0 -and $Lag -gt 0) { "$Lag" } else { $null }
     $env:MKW100_NETPLAY_RELAY_LOSS = if ($slot -eq 0 -and $Loss -gt 0) { "$Loss" } else { $null }
+    $env:MKW100_NETPLAY_TEST_HANG = if ($slot -eq $HangClient) { "${HangAt}:$HangSeconds" } else { $null }
     $processes += Start-Process (Join-Path $dir 'WiiCompiled.exe') -WorkingDirectory $dir -WindowStyle $(if ($human) { 'Normal' } else { 'Hidden' }) -ArgumentList $arguments `
         -RedirectStandardOutput (Join-Path $out "c$slot.stdout.txt") -RedirectStandardError (Join-Path $out "c$slot.stderr.txt") -PassThru
 }
 $env:MKW100_NETPLAY_RELAY_LAG = $null
 $env:MKW100_NETPLAY_RELAY_LOSS = $null
+$env:MKW100_NETPLAY_TEST_HANG = $null
 
 $deadline = [DateTime]::Now.AddMinutes($TimeoutMinutes)
 foreach ($p in $processes) { $null = $p.Handle }

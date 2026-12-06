@@ -37,7 +37,7 @@ constexpr Socket kNoSocket = -1;
 #endif
 
 constexpr uint32_t kMagic = 0x504E4B4Du;  // "MKNP"
-constexpr uint8_t kVersion = 4;
+constexpr uint8_t kVersion = 5;
 constexpr uint32_t kStateBytes = 0x14;    // Input::State without its vtable
 constexpr uint32_t kSlots = 255;
 constexpr uint32_t kNoFrame = UINT32_MAX;
@@ -66,6 +66,8 @@ enum class Kind : uint8_t {
     Reopen = 14,   // host's game -> relay after its race: open the room for the next race once every
                    // game is out of the race
     Leave = 15,    // client -> relay: the player left the room
+    Drop = 16,     // relay -> clients during a race: slot = a human whose input stopped while the others
+                   // waited; newest = the first race frame every game drives its racer with no input
 };
 
 // Ping.count: where the sending game is (the room shows it, and the relay reopens the room once no

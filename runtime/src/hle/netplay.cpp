@@ -138,7 +138,16 @@ std::optional<std::pair<uint32_t, uint32_t>> g_netplayRacer;  // --netplay-racer
 uint32_t g_netplayComplete = UINT32_MAX;  // every human's state is known up to this race frame
 std::array<bool, kNetplaySlots> g_netplayHuman{};    // slot is a human (own or a peer's)
 std::array<uint16_t, kNetplaySlots> g_netplayVr{};   // each human's VR for this race (the host's Start)
-std::array<bool, kNetplaySlots> g_netplayDropped{};  // gave up on this human (no input from it)
+// A dropped human's first race frame with no input (UINT32_MAX: racing). Through a host the relay
+// drops a human whose input stopped while others waited (Kind::Drop), from the same frame on every
+// game; the local timeout (NetplayResolve) is the last resort, mostly for direct play.
+std::array<uint32_t, kNetplaySlots> g_netplayDropFrom = [] {
+    std::array<uint32_t, kNetplaySlots> from{};
+    from.fill(UINT32_MAX);
+    return from;
+}();
+
+bool NetplayDroppedAt(uint32_t slot, uint32_t frame) { return frame >= g_netplayDropFrom[slot]; }
 uint32_t g_netplayHumans = 0;                        // highest human slot + 1
 
 NetplaySocket g_netplaySocket = kNetplayNoSocket;
@@ -247,7 +256,16 @@ bool NetplayHas(uint32_t slot, uint32_t frame) {
     return NetplayEntry(slot, frame).frame == frame;
 }
 
+// Frames this far around the last resolved one share no ring entry with a frame still in use (the
+// last one's state, the own frames NetplaySend repeats). A game back from a hang hears the others'
+// newest frames, far ahead: storing them would overwrite frames it still has to resolve.
+constexpr uint32_t kNetplayStoreMargin = 64;
+
 void NetplayStore(uint32_t slot, uint32_t frame, const NetplayState& state) {
+    if (g_netplayLastFrame != UINT32_MAX && (frame >= g_netplayLastFrame + kNetplayRing - kNetplayStoreMargin ||
+                                             frame + kNetplayRing - kNetplayStoreMargin <= g_netplayLastFrame)) {
+        return;
+    }
     NetplayRingEntry& entry = NetplayEntry(slot, frame);
     entry.frame = frame;
     entry.state = state;
@@ -372,7 +390,7 @@ void NetplayAdvanceComplete() {
     for (;;) {
         const uint32_t next = g_netplayComplete + 1;
         for (uint32_t slot = 0; slot < g_netplayHumans; ++slot) {
-            if (g_netplayHuman[slot] && !g_netplayDropped[slot] && !NetplayHas(slot, next)) return;
+            if (g_netplayHuman[slot] && !NetplayDroppedAt(slot, next) && !NetplayHas(slot, next)) return;
         }
         g_netplayComplete = next;
     }
@@ -401,7 +419,8 @@ void NetplayReceiveAll() {
         const size_t bodySize = size_t(received) - sizeof(header);
         // Through a host: race traffic of another race (a late datagram of the last one) is dropped.
         if (g_netplayRelay && header.race != g_netplayRace &&
-            (header.kind == NetplayKind::Bundle || header.kind == NetplayKind::ReadySet || header.kind == NetplayKind::Desync)) {
+            (header.kind == NetplayKind::Bundle || header.kind == NetplayKind::ReadySet || header.kind == NetplayKind::Desync ||
+             header.kind == NetplayKind::Drop)) {
             continue;
         }
         switch (header.kind) {
@@ -452,6 +471,26 @@ void NetplayReceiveAll() {
                         (unsigned long long)desync.referenceHash);
             }
             break;
+        case NetplayKind::Drop:  // through a host: a human whose input stopped while the others waited
+            if (header.slot < g_netplayHumans && g_netplayHuman[header.slot] && header.newest < g_netplayDropFrom[header.slot]) {
+                const uint32_t slot = header.slot, from = header.newest;
+                const bool late = g_netplayLastFrame != UINT32_MAX && g_netplayLastFrame >= from &&
+                                  g_netplayDropFrom[slot] == UINT32_MAX;
+                g_netplayDropFrom[slot] = from;
+                if (slot == g_netplaySlot) {
+                    RT_LOGF("netplay", "the host dropped this game from race frame %u (its input stopped for too long); "
+                            "its racer gets no input from there, as on every other game\n", from);
+                } else {
+                    RT_LOGF("netplay", "the host dropped slot %u from race frame %u (its input stopped); its racer gets no input from there\n",
+                            slot, from);
+                }
+                if (late) {
+                    RT_LOGF("netplay", "  (this game was already at race frame %u: its race may differ from the others' now)\n",
+                            g_netplayLastFrame);
+                }
+                stored = true;
+            }
+            break;
         default:
             break;
         }
@@ -470,6 +509,42 @@ void NetplayWaitReadable(int timeoutMs) {
         lastPump = now;
         SDL_PumpEvents();
     }
+}
+
+// Through a host, from the Start to the start barrier: a thread pings the relay every second, since
+// loading the race (and compiling its shaders) can hold the game thread for half a minute (room test
+// rec-a-room3: 35 s), and the relay drops a game it hears nothing from while the others are ready
+// (stall recovery). A game that crashed or closed stops pinging; one still loading does not.
+struct NetplayKeepalive {
+    std::mutex mutex;
+    NetplayHeader ping{};
+    NetplaySocket socket = kNetplayNoSocket;
+    std::vector<sockaddr_in> peers;
+    bool armed = false;
+};
+NetplayKeepalive g_keepalive;
+
+void NetplayKeepaliveArm(bool on) {
+    std::lock_guard<std::mutex> lock(g_keepalive.mutex);
+    g_keepalive.armed = on && g_netplayRelay;
+    if (!g_keepalive.armed) return;
+    g_keepalive.ping = NetplayMakeHeader(NetplayKind::Ping, uint32_t(NetplayWire::Where::Racing));
+    g_keepalive.socket = g_netplaySocket;
+    g_keepalive.peers.clear();
+    for (const NetplayPeer& peer : g_netplayPeers) g_keepalive.peers.push_back(peer.address);
+    static std::once_flag started;
+    std::call_once(started, [] {
+        std::thread([] {
+            for (;;) {
+                std::this_thread::sleep_for(std::chrono::seconds(1));
+                std::lock_guard<std::mutex> lock(g_keepalive.mutex);
+                if (!g_keepalive.armed) continue;
+                for (const sockaddr_in& peer : g_keepalive.peers) {
+                    NetplayWire::SendTo(g_keepalive.socket, &g_keepalive.ping, sizeof(g_keepalive.ping), peer);
+                }
+            }
+        }).detach();
+    });
 }
 
 // Through a host, before the race: a ping every second keeps the path open while the game loads (a
@@ -500,6 +575,7 @@ void NetplaySendCheck(uint32_t frame) {
 // already past it count as ready through their race datagrams.
 void NetplayStartBarrier() {
     g_netplayBarrierPassed = true;
+    NetplayKeepaliveArm(false);
     RT_LOGF("netplay", "countdown reached; waiting for every human to load\n");
     const NetplayHeader ready = NetplayMakeHeader(NetplayKind::Ready);
     const auto start = std::chrono::steady_clock::now();
@@ -532,7 +608,7 @@ void NetplayStartBarrier() {
 
 uint32_t NetplayMissing(uint32_t frame) {
     for (uint32_t slot = 0; slot < g_netplayHumans; ++slot) {
-        if (g_netplayHuman[slot] && !g_netplayDropped[slot] && !NetplayHas(slot, frame)) return slot;
+        if (g_netplayHuman[slot] && !NetplayDroppedAt(slot, frame) && !NetplayHas(slot, frame)) return slot;
     }
     return UINT32_MAX;
 }
@@ -569,8 +645,8 @@ void NetplayResolve(uint32_t frame) {
         // first, in case this thread itself was the one held up.
         if (now - start > std::chrono::milliseconds(timeoutMs) && (NetplayReceiveAll(), NetplayMissing(frame) != UINT32_MAX)) {
             for (uint32_t slot = 0; slot < g_netplayHumans; ++slot) {
-                if (g_netplayHuman[slot] && !g_netplayDropped[slot] && !NetplayHas(slot, frame)) {
-                    g_netplayDropped[slot] = true;
+                if (g_netplayHuman[slot] && !NetplayDroppedAt(slot, frame) && !NetplayHas(slot, frame)) {
+                    g_netplayDropFrom[slot] = frame;
                     RT_LOGF("netplay", "slot %u timed out at race frame %u; its racer gets no input from now on\n", slot, frame);
                 }
             }
@@ -602,7 +678,7 @@ void NetplayResolve(uint32_t frame) {
 
 // Human `slot`'s state for the last resolved frame (neutral for a dropped human).
 NetplayState NetplayStateFor(uint32_t slot) {
-    if (g_netplayLastFrame != UINT32_MAX && NetplayHas(slot, g_netplayLastFrame)) {
+    if (g_netplayLastFrame != UINT32_MAX && !NetplayDroppedAt(slot, g_netplayLastFrame) && NetplayHas(slot, g_netplayLastFrame)) {
         return NetplayEntry(slot, g_netplayLastFrame).state;
     }
     return NetplayNeutral();
@@ -655,6 +731,28 @@ void NetplayTrace(uint32_t frame, const char* what, uint32_t slot, const Netplay
     if (!trace) return;
     std::fprintf(stderr, "[netplay-trace] f%u %s s%u %02x%02x %02x%02x q%u,%u\n", frame, what, slot, state[0], state[1],
                  state[2], state[3], unsigned(state[0x0C]), unsigned(state[0x0D]));
+}
+
+// Test (MKW100_NETPLAY_TEST_HANG=<race frame>[:<seconds>], default 20 s): this game's thread stops
+// at that race frame for that long, sending and reading nothing, as a game that hung or lost its
+// connection. The relay drops it (Kind::Drop) and the others race on; when it comes back it drives
+// its own racer with no input from the drop frame too, so every game still runs the same race.
+void NetplayTestHang(uint32_t frame) {
+    static uint32_t at = UINT32_MAX, seconds = 20;
+    static const bool parsed = [] {
+        if (const char* text = std::getenv("MKW100_NETPLAY_TEST_HANG"); text && *text) {
+            char* end = nullptr;
+            at = uint32_t(std::strtoul(text, &end, 0));
+            if (end && *end == ':') seconds = uint32_t(std::strtoul(end + 1, nullptr, 0));
+        }
+        return true;
+    }();
+    (void)parsed;
+    if (frame != at) return;
+    at = UINT32_MAX;
+    RT_LOGF("netplay", "test: this game hangs at race frame %u for %u s\n", frame, seconds);
+    std::this_thread::sleep_for(std::chrono::seconds(seconds));
+    RT_LOGF("netplay", "test: this game goes on\n");
 }
 
 // Test probe (MKW100_NETPLAY_PROBE=1): every 300 race frames, per racer (up to 16), the item
@@ -924,10 +1022,12 @@ void NetplayApplyStart(const uint8_t* data, size_t size) {
     if (!g_netplayDelayGiven) g_netplayDelay = std::min<uint32_t>(body.delay, kNetplayMaxDelay);
     for (const std::string& arg : BootRace::SetupArguments()) race += " " + arg;
     RT_LOGF("netplay", "the host started the race: %u humans, input delay %u,%s\n", g_netplayHumans, g_netplayDelay, race.c_str());
+    NetplayKeepaliveArm(true);
 }
 
 // The per-race state, before each race's start.
 void NetplayResetRace() {
+    NetplayKeepaliveArm(false);
     g_netplayStarted = false;
     g_netplayStates.clear();
     g_netplayReady.fill(false);
@@ -936,7 +1036,7 @@ void NetplayResetRace() {
     g_netplayLastFrame = UINT32_MAX;
     g_netplayComplete = UINT32_MAX;
     g_netplayHuman.fill(false);
-    g_netplayDropped.fill(false);
+    g_netplayDropFrom.fill(UINT32_MAX);
     g_netplayHumans = 0;
     g_netplayWaits = g_netplayWaitUs = g_netplayMaxWaitUs = g_netplayFrames = 0;
 }
@@ -1632,6 +1732,7 @@ extern "C" void Netplay_InputManagerUpdate_805238f0(CpuContext* ctx) {
         if (!NetplayHas(g_netplaySlot, frame + g_netplayDelay)) {
             NetplayStore(g_netplaySlot, frame + g_netplayDelay, NetplayReadState(holder));
         }
+        NetplayTestHang(frame);
         NetplayResolve(frame);
         if (g_netplayRelay && frame % kNetplayCheckFrames == 0) NetplaySendCheck(frame);
     }
@@ -1959,6 +2060,53 @@ extern "C" void Netplay_ItemPlayerInit_807976e0(CpuContext* ctx) {
     }
 }
 REGISTER_NATIVE_WRAPPER_AS(0x807976E0, Netplay_ItemPlayerInit_807976e0, "Netplay_ItemPlayerInit_807976e0");
+
+// Blooper ink on a racer whose effects were made for a CPU (06.12.2026, menu-1206-045858: the bot, a
+// joiner as slot 12 of 13 humans, crashed at race frame 4493 with its own racer inked; the other
+// games then waited for it). Effects::Player keeps eight ink effects at +0x2A0..+0x2BC, which its
+// constructor creates by the racer's raw type: a CPU-type racer has some of them null (the dump: +0x2AC
+// to +0x2BC). In netplay every human but slot 0 is CPU-type, yet the ink flag (+0x69) was set on the
+// joiner's own racer, most likely through what counts it as the local player (Item::Player::Init's
+// local number, above). Then UpdateItemEffect's ink branch (0x8069557C, while +0x724 != -1 and +0x69)
+// and UpdateGessoEffectsVisibility (0x806B37CC) called through the null objects. A racer without its
+// ink effects now shows none: the flag is cleared before UpdateItemEffect (which clears it at its end
+// anyway), and the visibility update is skipped. The stock game never inks such a racer, and effects
+// do not feed the race, so nothing else changes.
+constexpr uint32_t kNetplayEffectsInk = 0x2A0, kNetplayEffectsInkCount = 8, kNetplayEffectsInked = 0x69;
+
+bool NetplayEffectsHaveInk(uint32_t player) {
+    if (!NetplayGuestRam(player)) return false;
+    for (uint32_t i = 0; i < kNetplayEffectsInkCount; ++i) {
+        if (!NetplayGuestRam(Memory::Read32(player + kNetplayEffectsInk + i * 4))) return false;
+    }
+    return true;
+}
+
+void NetplayEffectsInkLog(uint32_t player, const char* what) {
+    static uint32_t logged = 0;
+    if (logged++ < 8) {
+        RT_LOGF("netplay", "effects: racer effects 0x%08X have no ink effects; %s\n", player, what);
+    }
+}
+
+// Effects::Player::UpdateItemEffect(player)
+extern "C" void Netplay_EffectsUpdateItem_80694d0c(CpuContext* ctx) {
+    const uint32_t player = ctx->gpr[3];
+    if (NetplayGuestRam(player) && Memory::Read8(player + kNetplayEffectsInked) != 0 && !NetplayEffectsHaveInk(player)) {
+        Memory::Write8(player + kNetplayEffectsInked, 0);
+        NetplayEffectsInkLog(player, "its ink flag is cleared (no ink shown)");
+    }
+    MKW_GUEST_NEXT(80694D0C)(ctx);
+}
+REGISTER_NATIVE_WRAPPER_AS(0x80694D0C, Netplay_EffectsUpdateItem_80694d0c, "Netplay_EffectsUpdateItem_80694d0c");
+
+// Effects::Player::UpdateGessoEffectsVisibility(player): called every frame for every racer, from
+// UpdateItemEffect. For a racer without the ink effects it would only reach them through null.
+extern "C" void Netplay_EffectsGessoVisibility_806b37cc(CpuContext* ctx) {
+    if (!NetplayEffectsHaveInk(ctx->gpr[3])) return;
+    MKW_GUEST_NEXT(806B37CC)(ctx);
+}
+REGISTER_NATIVE_WRAPPER_AS(0x806B37CC, Netplay_EffectsGessoVisibility_806b37cc, "Netplay_EffectsGessoVisibility_806b37cc");
 
 // CtrlRaceResult::Fill(row, place, player): called directly by the leaderboard pages (GP/VS update and
 // total, WW update). It plays the orange "this is you" animation when that player's type is 0.

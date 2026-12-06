@@ -27,6 +27,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <random>
 #include <string>
 #include <vector>
 
@@ -522,6 +523,288 @@ void RaceRoomFrame(uint32_t section) {
     Netplay::WfcRoomStart(uint32_t(course), Netplay::kWorldwideRacers);
 }
 
+// ---- Friends (docs/mkw100/netplay.md, step 5, F1: codes and registering) ----
+// The stock friend code is DWC::CreateFriendKey of the licence's DWC user data: its profile id
+// (gsProfileId, given by Nintendo's server at the first login) and the game code. RKNet::FriendMgr
+// holds the licence's user data twice: +0x1C, and +0x5C, the copy DWC logs in with. When +0x5C is
+// dirty after the login, Pages::WFCConnect::AfterControlUpdate copies it into the licence and saves
+// (right after the profile request 0x80672E14 below). The roster is DWC::AccFriendData[30] (12 bytes:
+// id_data, two words); bits 11-12 of id_data are its type (1 login id, 2 friend key: registered by
+// code, 3 profile id) and bit 13 "buddy" (the friend added you back; DWC::IsBuddyFriendData needs
+// type 3 and it). FriendMgr+0x204 is DWC's roster, which FriendCodesController::SaveMgrToRKSYS copies
+// into the licence when the controller's friendsListIsChanged (+0x2754) is set.
+constexpr uint32_t kFriendMgr = 0x809C2110;            // RKNet::FriendMgr*
+constexpr uint32_t kFriendMgrUserData = 0x1C;          // DWC::AccUserData (0x40 bytes)
+constexpr uint32_t kFriendMgrDwcUserData = 0x5C;       // DWC::AccUserData, DWC's copy
+constexpr uint32_t kFriendMgrDwcFriends = 0x204;       // DWC::AccFriendData[30], DWC's roster
+constexpr uint32_t kFriendMgrFriends = 0x9C;           // DWC::AccFriendData[30], the save-side roster
+constexpr uint32_t kUserDataSize = 0x40;
+constexpr uint32_t kUserDataPseudoId = 0x4, kUserDataAuthenticId = 0x10, kUserDataProfileId = 0x1C;
+constexpr uint32_t kFriendDataSize = 12, kFriendCount = 30;
+bool g_friendSavePending = false;  // the licence's friend data waits to be saved (SaveFriendData)
+constexpr uint32_t kFriendTypeLoginId = 1, kFriendTypeKey = 2, kFriendTypeProfile = 3, kFriendBuddy = 4;
+constexpr uint32_t kControllerFriends = 0x25EC;        // RKNet::Friend[30] (12 bytes)
+constexpr uint32_t kControllerFriendAddedBack = 9;     // bool hasAddedBack
+constexpr uint32_t kControllerFriendsChanged = 0x2754; // bool friendsListIsChanged
+
+uint32_t FriendMgr() {
+    const uint32_t mgr = Memory::Read32(kFriendMgr);
+    return GuestRam(mgr) ? mgr : 0;
+}
+
+uint32_t FriendType(uint32_t idData) { return (idData >> 11) & 3; }
+
+// DWC::CreateFriendKey(userData): the 12-digit friend code.
+uint64_t FriendKey(CpuContext* ctx, uint32_t userData) {
+    const CpuContext saved = *ctx;
+    ctx->gpr[3] = userData;
+    MKW_GUEST_FUNC(800EC6BC)(ctx);
+    const uint64_t key = (uint64_t(ctx->gpr[3]) << 32) | ctx->gpr[4];
+    *ctx = saved;
+    return key;
+}
+
+std::string FriendCodeText(uint64_t code) {
+    char text[24];
+    std::snprintf(text, sizeof(text), "%04u-%04u-%04u", unsigned(code / 100000000ull % 10000),
+                  unsigned(code / 10000ull % 10000), unsigned(code % 10000));
+    return text;
+}
+
+// The licence's friend data in the save (RKSYS::Mgr +0x38, licences 0x93F0 apart, the current one at
+// +0x36): DWC user data at +0x8FB8 (0x40 bytes) and the roster at +0x8E50 (30 x 12 bytes), which
+// RKNet::FriendMgr::ReadDataFromRKSYS (0x806632FC) loads into both its copies.
+constexpr uint32_t kLicenses = 0x38, kLicenseSize = 0x93F0, kLicenseDwcUserData = 0x8FB8, kLicenseFriends = 0x8E50;
+constexpr uint32_t kMenuData = 0x809C1E38;  // its +0x90: RKSYSRequester
+constexpr uint32_t kMenuDataRequester = 0x90;
+
+uint32_t CurrentLicense() {
+    const uint32_t save = Memory::Read32(kSaveManager);
+    if (!GuestRam(save)) return 0;
+    const int16_t index = int16_t(Memory::Read16(save + 0x36));
+    if (index < 0 || index > 3) return 0;
+    return save + kLicenses + uint32_t(index) * kLicenseSize;
+}
+
+// RKNet::FriendMgr::ReadDataFromRKSYS copies the licence's friend data when the manager is made; a
+// licence chosen or loaded after that (tests boot straight to the menu, and f1-c's second run found
+// neither the profile id nor the roster its first run had saved) leaves it empty. Takes the licence's
+// own then: its DWC user data when the manager has none with a profile id, its roster when the
+// manager's is empty.
+void LoadFriendDataFromLicense(uint32_t mgr, uint32_t userData) {
+    const uint32_t license = CurrentLicense();
+    if (!license) return;
+    const uint32_t saved = license + kLicenseDwcUserData;
+    const bool savedProfile = Memory::Read32(saved) == kUserDataSize &&
+                              FriendType(Memory::Read32(saved + kUserDataAuthenticId)) == kFriendTypeLoginId &&
+                              Memory::Read32(saved + kUserDataProfileId) != 0;
+    const bool haveProfile = Memory::Read32(userData) == kUserDataSize &&
+                             FriendType(Memory::Read32(userData + kUserDataAuthenticId)) == kFriendTypeLoginId &&
+                             Memory::Read32(userData + kUserDataProfileId) != 0;
+    if (savedProfile && !haveProfile) {
+        for (uint32_t offset = 0; offset < kUserDataSize; offset += 4) {
+            const uint32_t word = Memory::Read32(saved + offset);
+            Memory::Write32(mgr + kFriendMgrUserData + offset, word);
+            Memory::Write32(userData + offset, word);
+        }
+        RT_LOGF("netplay", "wfc: the friend manager had no profile id; took the licence's (%u)\n",
+                Memory::Read32(userData + kUserDataProfileId));
+    }
+    bool mgrEmpty = true, savedAny = false;
+    for (uint32_t i = 0; i < kFriendCount; ++i) {
+        mgrEmpty = mgrEmpty && FriendType(Memory::Read32(mgr + kFriendMgrDwcFriends + i * kFriendDataSize)) == 0;
+        savedAny = savedAny || FriendType(Memory::Read32(license + kLicenseFriends + i * kFriendDataSize)) != 0;
+    }
+    if (mgrEmpty && savedAny) {
+        for (uint32_t offset = 0; offset < kFriendCount * kFriendDataSize; offset += 4) {
+            const uint32_t word = Memory::Read32(license + kLicenseFriends + offset);
+            Memory::Write32(mgr + kFriendMgrFriends + offset, word);
+            Memory::Write32(mgr + kFriendMgrDwcFriends + offset, word);
+        }
+        RT_LOGF("netplay", "wfc: the friend manager's roster was empty; took the licence's\n");
+    }
+}
+
+// At the login: a licence that never logged in to Nintendo WFC has no profile id, so no friend code.
+// It gets a random one once, the way a first real login sets it (DWCi_Acc_SetLoginIdToUserData
+// 0x800EC184: the authentic login id, the profile id, the checksum, the dirty flag), and
+// SaveFriendData puts it in the save, so the licence keeps its code. A licence with a profile id (an earlier
+// MKW100 login, or Nintendo WFC / Wiimmfi) keeps it. The authentic login id is the licence's pseudo
+// id (made from the console id) with the authentic type: DWC::CheckHasProfile wants type 1 there.
+void EnsureProfile(CpuContext* ctx) {
+    const uint32_t mgr = FriendMgr();
+    if (!mgr) {
+        RT_LOGF("netplay", "wfc: no friend manager at the login; no friend code\n");
+        return;
+    }
+    const uint32_t userData = mgr + kFriendMgrDwcUserData;
+    LoadFriendDataFromLicense(mgr, userData);
+    if (Memory::Read32(userData) != kUserDataSize) {
+        // DWC's copy is made by the real login, which netplay fakes. The licence's own (+0x1C) is
+        // there once RKNet::Controller::ConnectToWFC has run; a licence that never went online gets
+        // it made as ConnectToWFC does (RKNet::FriendMgr::CreateAccUserData, 0x806635A8).
+        if (Memory::Read32(mgr + kFriendMgrUserData) != kUserDataSize) {
+            const CpuContext saved = *ctx;
+            ctx->gpr[3] = mgr;
+            MKW_GUEST_FUNC(806635A8)(ctx);
+            *ctx = saved;
+            RT_LOGF("netplay", "wfc: the licence had no DWC user data; made it\n");
+        }
+        if (Memory::Read32(mgr + kFriendMgrUserData) != kUserDataSize) {
+            RT_LOGF("netplay", "wfc: the licence has no DWC user data (size word 0x%08X); no friend code\n",
+                    Memory::Read32(mgr + kFriendMgrUserData));
+            return;
+        }
+        for (uint32_t offset = 0; offset < kUserDataSize; offset += 4) {
+            Memory::Write32(userData + offset, Memory::Read32(mgr + kFriendMgrUserData + offset));
+        }
+    }
+    const uint32_t profile = Memory::Read32(userData + kUserDataProfileId);
+    if (FriendType(Memory::Read32(userData + kUserDataAuthenticId)) == kFriendTypeLoginId && profile != 0) {
+        RT_LOGF("netplay", "wfc: the licence's profile id is %u, friend code %s\n", profile,
+                FriendCodeText(FriendKey(ctx, userData)).c_str());
+        return;
+    }
+    std::random_device random;
+    const uint32_t newProfile = std::uniform_int_distribution<uint32_t>(1u, 0x7FFFFFFFu)(random);
+    Memory::Write32(userData + kUserDataAuthenticId,
+                    (Memory::Read32(userData + kUserDataPseudoId) & 0x7FFu) | (kFriendTypeLoginId << 11));
+    Memory::Write32(userData + kUserDataAuthenticId + 4, Memory::Read32(userData + kUserDataPseudoId + 4));
+    Memory::Write32(userData + kUserDataAuthenticId + 8, Memory::Read32(userData + kUserDataPseudoId + 8));
+    const CpuContext saved = *ctx;
+    ctx->gpr[3] = userData;
+    ctx->gpr[4] = userData + kUserDataAuthenticId;
+    ctx->gpr[5] = newProfile;
+    MKW_GUEST_FUNC(800EC184)(ctx);  // DWCi_Acc_SetLoginIdToUserData
+    *ctx = saved;
+    for (uint32_t offset = 0; offset < kUserDataSize; offset += 4) {
+        Memory::Write32(mgr + kFriendMgrUserData + offset, Memory::Read32(userData + offset));
+    }
+    g_friendSavePending = true;
+    RT_LOGF("netplay", "wfc: the licence gets profile id %u, friend code %s\n", newProfile,
+            FriendCodeText(FriendKey(ctx, userData)).c_str());
+}
+
+// MKW100_NETPLAY_WFC_TEST_FRIEND=<profile id> (tests): at the login, that profile's friend code goes in
+// the roster's first free slot as a friend key, as a code registered on the stock page ends up.
+void TestRegisterFriend(CpuContext* ctx) {
+    const char* value = std::getenv("MKW100_NETPLAY_WFC_TEST_FRIEND");
+    const uint32_t mgr = FriendMgr();
+    if (!value || !mgr) return;
+    const uint32_t profile = uint32_t(std::strtoul(value, nullptr, 0));
+    // The friend's code: CreateFriendKey on the licence's first copy with that profile id, put back.
+    const uint32_t copy = mgr + kFriendMgrUserData;
+    const uint32_t own = Memory::Read32(copy + kUserDataProfileId);
+    Memory::Write32(copy + kUserDataProfileId, profile);
+    const uint64_t code = FriendKey(ctx, copy);
+    Memory::Write32(copy + kUserDataProfileId, own);
+    for (uint32_t i = 0; i < kFriendCount; ++i) {
+        const uint32_t entry = mgr + kFriendMgrDwcFriends + i * kFriendDataSize;
+        if (FriendType(Memory::Read32(entry)) != 0) continue;
+        const CpuContext saved = *ctx;
+        ctx->gpr[3] = entry;
+        ctx->gpr[4] = 0;
+        ctx->gpr[5] = uint32_t(code >> 32);
+        ctx->gpr[6] = uint32_t(code);
+        MKW_GUEST_FUNC(800EC764)(ctx);  // DWC::CreateFriendKeyToken
+        *ctx = saved;
+        RT_LOGF("netplay", "wfc test: friend code %s (profile %u) registered in slot %u, type %u\n",
+                FriendCodeText(code).c_str(), profile, i, FriendType(Memory::Read32(entry)));
+        return;
+    }
+}
+
+// The roster at the login, in the log: each friend's slot, type, buddy bit and profile id.
+void LogRoster() {
+    const uint32_t mgr = FriendMgr();
+    if (!mgr) return;
+    std::string text;
+    uint32_t count = 0;
+    for (uint32_t i = 0; i < kFriendCount; ++i) {
+        const uint32_t entry = mgr + kFriendMgrDwcFriends + i * kFriendDataSize;
+        const uint32_t idData = Memory::Read32(entry);
+        if (FriendType(idData) == 0) continue;
+        ++count;
+        char item[64];
+        std::snprintf(item, sizeof(item), " %u:type %u%s id %u", i, FriendType(idData),
+                      (idData & (kFriendBuddy << 11)) ? " buddy" : "", Memory::Read32(entry + 4));
+        text += item;
+    }
+    RT_LOGF("netplay", "wfc: %u friend(s) in the roster%s\n", count, text.c_str());
+}
+
+// OpenHost: you only add the person you want to join; nobody has to add you back. So every friend in
+// the roster counts as added back: a friend key (a code registered on the stock page, which DWC turned
+// into the friend's profile id once both had added each other) becomes the profile id with the buddy
+// bit at once, and the controller's hasAddedBack is set (RKNet::Controller::SetFriendsAddedBack's
+// field). The changed roster is saved the stock way (friendsListIsChanged, as BuddyFriendCallback).
+// Pages::WFCConnect::AfterControlUpdate does this right after the login (0x80647130..0x80647268):
+// DWC's user data into the licence when it is dirty (a new profile id), the roster always, then
+// RKSYSRequester::RequestSaveLicense (inlined there: a request when none runs, +0x14 and +0x0C clear).
+// Netplay fakes the login after the page has passed that point, so it saves the same way itself:
+// after giving the licence a profile id, and when OpenHost changes the roster. Tried every frame
+// until the requester is free.
+void SaveFriendData(CpuContext* ctx) {
+    if (!g_friendSavePending) return;
+    const uint32_t mgr = FriendMgr();
+    const uint32_t license = CurrentLicense();
+    const uint32_t menuData = Memory::Read32(kMenuData);
+    const uint32_t requester = GuestRam(menuData) ? Memory::Read32(menuData + kMenuDataRequester) : 0;
+    if (!mgr || !license || !GuestRam(requester)) return;
+    if (Memory::Read8(requester + 0x14) != 0 || Memory::Read32(requester + 0x0C) != 0) return;  // a save or load runs
+    const uint32_t userData = mgr + kFriendMgrDwcUserData;
+    if (Memory::Read32(userData) == kUserDataSize && (Memory::Read32(userData + 0x20) & 1)) {
+        const CpuContext saved = *ctx;
+        ctx->gpr[3] = mgr;
+        MKW_GUEST_FUNC(80663610)(ctx);  // RKNet::FriendMgr::ClearAccUserDataDirtyFlag
+        *ctx = saved;
+        for (uint32_t offset = 0; offset < kUserDataSize; offset += 4) {
+            Memory::Write32(license + kLicenseDwcUserData + offset, Memory::Read32(userData + offset));
+        }
+    }
+    for (uint32_t offset = 0; offset < kFriendCount * kFriendDataSize; offset += 4) {
+        Memory::Write32(license + kLicenseFriends + offset, Memory::Read32(mgr + kFriendMgrDwcFriends + offset));
+    }
+    Memory::Write8(requester + 0x02, 1);
+    Memory::Write8(requester + 0x16, 0);
+    g_friendSavePending = false;
+    RT_LOGF("netplay", "wfc: the licence's profile id and friend roster go into the save\n");
+}
+
+void OpenHostFriends() {
+    const uint32_t controller = Controller();
+    const uint32_t mgr = FriendMgr();
+    if (!controller || !mgr) return;
+    const uint32_t state = Memory::Read32(controller + kControllerState);
+    if (state != kStateIdle && state != kStateRoom) return;
+    bool changed = false;
+    for (uint32_t i = 0; i < kFriendCount; ++i) {
+        const uint32_t entry = mgr + kFriendMgrDwcFriends + i * kFriendDataSize;
+        const uint32_t idData = Memory::Read32(entry);
+        const uint32_t type = FriendType(idData);
+        if (type == kFriendTypeKey) {
+            const uint32_t profile = Memory::Read32(entry + 4);  // a friend code's low 32 bits
+            Memory::Write32(entry, (kFriendTypeProfile | kFriendBuddy) << 11);
+            Memory::Write32(entry + 4, profile);
+            Memory::Write32(entry + 8, 0);
+            RT_LOGF("netplay", "wfc: friend %u (profile %u) counts as added back (OpenHost)\n", i, profile);
+            changed = true;
+        } else if (type == kFriendTypeProfile && !(idData & (kFriendBuddy << 11))) {
+            Memory::Write32(entry, idData | (kFriendBuddy << 11));
+            RT_LOGF("netplay", "wfc: friend %u (profile %u) counts as added back (OpenHost)\n", i,
+                    Memory::Read32(entry + 4));
+            changed = true;
+        }
+        const uint32_t addedBack = controller + kControllerFriends + i * 12 + kControllerFriendAddedBack;
+        const bool friendThere = FriendType(Memory::Read32(entry)) == kFriendTypeProfile;
+        if (friendThere && Memory::Read8(addedBack) == 0) Memory::Write8(addedBack, 1);
+    }
+    if (changed) {
+        Memory::Write8(controller + kControllerFriendsChanged, 1);
+        g_friendSavePending = true;
+    }
+}
+
 }  // namespace NetplayWfcImpl
 
 
@@ -559,6 +842,8 @@ void Netplay::WfcFrame(CpuContext* ctx) {
     ServeLobbyOnce();
     RoomPump(ctx);
     RaceRoomFrame(section);
+    OpenHostFriends();
+    SaveFriendData(ctx);
     // Each change of section, top page or connection state, in the log (few: menus only).
     static uint32_t lastSection = 0xFFFFFFFEu, lastPage = 0xFFFFFFFEu, lastState = 0xFFFFFFFEu, lastBusy = 0xFFFFFFFEu;
     const uint32_t controller = Controller();
@@ -587,6 +872,9 @@ extern "C" void Netplay_WfcMainLoop_80657504(CpuContext* ctx) {
     if (!controller) return;
     Memory::Write32(controller + kControllerVr, 5000);
     Memory::Write32(controller + kControllerBr, 5000);
+    EnsureProfile(ctx);
+    LogRoster();
+    TestRegisterFriend(ctx);
     Memory::Write32(controller + kControllerState, kStateIdle);
     RT_LOGF("netplay", "wfc: logged in (MKW100's own online, no Nintendo WFC)\n");
 }

@@ -48,6 +48,13 @@ the transport, room setup and test harness built here.
     joiner saw no trick animation (nor leaning) on its own racer. Humans now keep the full models, and
     netplay ignores the PC's "Low-detail CPU racers" setting: the models change the race, so every
     client must pick the same racers.
+  - Blooper ink (06.12.2026, `netplay.cpp`): `Effects::Player`'s constructor makes the ink effects
+    (+0x2A0..+0x2BC, 8 objects) by the raw racer type, so a CPU-type racer has only some of them.
+    When a remote human was inked, `UpdateItemEffect` (0x80694D0C) and
+    `UpdateGessoEffectsVisibility` (0x806B37CC) used the missing ones: a crash (the bot of play-test
+    menu-1206-045858, racer 12 of 24, which froze the 13-human room). Netplay clears the ink flag
+    (+0x69) of a racer without all 8 and skips the visibility update for it: no ink is drawn on that
+    screen, and the race is the same (effects only).
   - `Kart::Link::IsCPU` reports them as not CPU for its Kart callers only (return address
     0x80570000-0x805A0000: Kart::Move 0x8057A8B4, where a CPU's boost speed factor jumps to its
     target and a human's ramps up; 0x8057B9BC, 0x80587D68, Kart::Status 0x805959D4, 0x80597A88).
@@ -72,7 +79,8 @@ the transport, room setup and test harness built here.
 - **Waiting keeps the window alive:** while netplay waits on peers (start barrier, a late input)
   it lets the window take its messages every 50 ms (`SDL_PumpEvents`, events handled at the next
   frame), so Windows does not mark it "Not responding". A wait never desyncs: lockstep holds every
-  client until the slow one catches up; only 60 s of silence drops a peer.
+  client until the slow one catches up. Through a host a human whose input stops for 5 s is dropped
+  (stall recovery, below); in direct play only 60 s of silence drops a peer.
 - **Open:** Wii Remote input is untested. Other CPU checks read the racer type inline (about 50
   sites, mostly results, HUD and online game modes); none found so far changes the driving.
 
@@ -124,6 +132,27 @@ delay):
   compares them, logs `DESYNC at race frame F` for the first difference per human and tells every
   client, and logs every 1200 race frames that the races agree. Two different PCs (different CPUs)
   have never shared a race, so this is the first thing to watch in a real test.
+- **Stall recovery (protocol 5, 06.12.2026):** lockstep waits for every human, so one game that
+  crashes, hangs or loses its connection holds up the whole room. Before, each game gave up on its
+  own after 60 s, each at its own race frame, which split the race for good. Now the relay drops
+  a human whose newest input has not moved on for 5 s while another game is further on
+  (`MKW100_NETPLAY_DROP_SECONDS` changes it), from the first race frame it lacks, and tells every
+  game (`Kind::Drop`, repeated every second). Every game drives that racer with no input from the
+  same frame, so the race goes on for the others and stays the same everywhere. A game that comes
+  back hears it too and does the same with its own racer, so it stays in step (watching its racer
+  stand still). While a game loads its race it pings the relay from a thread every second (loading
+  and shader compiles held the game thread for 35 s in a 3-game room test, rec-a-room3, which the
+  first version took for a crash). The relay keeps about 68 s of input per human (4096 frames, made at a human's first
+  input) and resends a client far behind 96 frames at a time, so that game gets every frame it
+  missed; it stays behind the others by about as long as it was gone. A client stores no frame
+  that would overwrite one it has yet to resolve (the others' newest, far ahead of it). At the start barrier a game heard from no more for 15 s while another is ready
+  (it crashed or closed while loading) is dropped from race frame 0 and counts as ready. This also
+  covers a desync: games whose races split end them at different frames, and the one still racing
+  no longer waits for the one that finished. A desync itself cannot be undone mid-race (no game
+  state is sent); the next race starts fresh. The host's own game runs the relay, so its slot 0 is
+  only dropped by a lobby room's relay. The local 60 s timeout stays as the last resort.
+  Test: `run-netplay.ps1 -Relay -HangClient 1 -HangAt 1200` (`MKW100_NETPLAY_TEST_HANG=<frame>:<s>`:
+  that game stops for 20 s, sending nothing).
 
 **Reaching the host:** any of these, all free:
 - **A virtual LAN** (Tailscale, ZeroTier): everyone installs it and joins the host's network; `HOST`
@@ -353,6 +382,7 @@ refuses to start while a game is running.
 | 03.12.2026 | Your play-test (joiner-j), then view-g | the other sounds right now; the item roulette still the bot's: Item::Player::Init caches its racer's local player number at +0x234, and only a local one (< 4) plays the item sounds (roulette spin and stop, item use). During Init only, the local player numbers of racer 0 and the own racer swap; the types do not (Init also caches whether the racer is a CPU, which the item code uses). view-g on the joiner: own item player local 0, racer 0's -1; same race `e3cd9bc633793b17`. fix-room3-i, fix-cd-i `18cd88d952fb4da2`, fix-lobby-i `2652a4555bd5254b`: passed |
 | 03.12.2026 | Your play-test (joiner-k) | item roulette sound is yours now; no other sound heard as the bot's. The joiner's view and sound are done |
 | 06.12.2026 | Your play-test (menu-1206-041747, Worldwide, 24 racers, you slot 1 of 3), then lod-24, lodreg-a, -room3, -cd, -lobby | no trick animation on your own racer (the trick itself counted): past 12 racers the CPU-type racers, so every human but slot 0, had the low-detail driver, which has no animations (`kart_lod.cpp`). Humans keep the full models now, and netplay ignores the PC's low-detail setting. lod-24 (2 clients, 24 racers): "racer 1 is a netplay human" on both, same race (`6de4448bc9160e7e`). At 8 racers nothing changes: a `e3cd9bc633793b17`, cd `18cd88d952fb4da2`, lobby `2652a4555bd5254b`, room3 same on all three |
+| 06.12.2026 | Your 13-human test (menu-1206-045858: you, 11 fakes, the bot as slot 12): froze for minutes; then ink-a, hang-a, wfc-ink-a/b, f1-a..d, rec-a/b/c (a, cd, lobby, room3) | not a desync: the bot crashed when its own racer (slot 12, a CPU-type racer) was inked (`Effects::Player` has only some ink effects for a CPU-type racer), and every other game waited on it, then each timed it out after 60 s on its own frame. Fixed: the ink guard (wfc-ink-a: 8 catches in the bot's own race, no crash; wfc-ink-b: slot 12 of 13 humans, races 1 and 2 the same on both games), and stall recovery, protocol 5 (hang-a: client 1 of 3 stopped 20 s at race frame 900, dropped from 903 after 5 s, same race on all three `99e393cfff7b5116`). The first version dropped a game loading for 35 s in rec-a-room3 (still the same races): the loading keepalive fixed it (rec-c-room3: no drop). ink-a (24 racers, 11 fakes, bloopers) same race `5031eaa01b03c056`. At 8 racers nothing changes: a `e3cd9bc633793b17`, cd `18cd88d952fb4da2`, lobby `2652a4555bd5254b`, room3 same on all three. Friend codes (F1) kept across runs (f1-d). Two runs hit the webgpu_dawn startup crash (not ours). Fakes are not shown in the globe or vote pages: they are network-only test players |
 
 3-4 headless clients on one PC are slow (about 7 race frames/s here, 14.8 GB RAM and an integrated
 GPU: every client draws a 3-4 player split screen). `run-netplay.ps1 -Laps 1 -Render30 -FinishAt 4200`
@@ -589,6 +619,22 @@ Steps, each with a headless test and a play-test:
    F1 codes and registering; F2 presence on the friend list; F3 opening and joining a room, the room
    page's members (13+ players); F4 Start, vote, race, the racer count; F5 the GP (totals, GP end,
    newcomers). Then the internet test with a friend, which uses all of it.
+   - **F1 done headless (06.12.2026, `netplay_wfc.cpp`):** at the faked login a licence without a
+     profile id gets a random one (`DWCi_Acc_SetLoginIdToUserData`; a licence that never went
+     online first gets its DWC user data from `RKNet::FriendMgr::CreateAccUserData`, as
+     `ConnectToWFC` makes it). The stock connect page saves friend data right after the real login
+     (0x80647130: DWC user data into the licence at +0x8FB8 when dirty, the roster at +0x8E50, then
+     `RKSYSRequester::RequestSaveLicense`), before the faked one, so netplay does the same itself
+     once the requester is free. `FriendMgr::ReadDataFromRKSYS` fills the manager when it is made,
+     which a test booting straight to the menu does before the licence is there, so the login also
+     takes the licence's profile id and roster when the manager has none. OpenHost: every code
+     registered (a friend key, type 2) becomes that profile id (type 3) with the buddy bit, and the
+     controller's added-back flag is set, so the friend counts as added back without adding you.
+     Test f1-d (two runs on one save, `MKW100_NETPLAY_WFC_TEST_FRIEND=<profile id>` registers a code
+     on run 1): run 1 "gets profile id 2020226050, friend code 3670-9244-6210", friend 0 added back,
+     saved; run 2 the same id and code, "1 friend(s) in the roster 0:type 3 buddy id 123456789". The
+     secret key per licence (server binding) waits for F2, where the server first sees ids. Not yet
+     play-tested: registering a code on the stock page, the code shown on the friend list.
 
 Play-tested (04.12.2026, ww-play-a, `play-netplay-menu.ps1 -Windows 1 -Bot worldwide`): the bot
 joined the user's Worldwide room and both voted. In the stock race section 0x68 MKW100's racer count

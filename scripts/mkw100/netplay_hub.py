@@ -24,7 +24,7 @@ import struct
 import time
 
 MAGIC = 0x504E4B4D
-VERSION = 4
+VERSION = 5
 # magic, version, kind, slot, count, newest race frame, ack, token, race number (netplay_protocol.h Header)
 HEADER = struct.Struct("<IBBBBIIIB3x")
 RECORD = struct.Struct("<BBHI")  # slot, count, reserved, newest

@@ -52,16 +52,29 @@ namespace NetplayRelayDetail {
 using namespace NetplayWire;
 using Clock = std::chrono::steady_clock;
 
-constexpr uint32_t kRing = 512;  // race frames kept per slot
+// Race frames kept per slot (a human's, made at its first input): about 68 s, so a game back from a
+// hang (dropped meanwhile, stall recovery) still gets every frame it missed.
+constexpr uint32_t kRing = 4096;
 constexpr auto kFlushInterval = std::chrono::milliseconds(3);
 constexpr auto kStall = std::chrono::milliseconds(40);
 constexpr uint32_t kResendFrames = 8;
+constexpr uint32_t kCatchUpFrames = 96;   // per slot and resend for a client far behind (back from a hang)
 constexpr uint32_t kRecordMax = 48;        // states per record
 constexpr uint32_t kCheckLogEvery = 1200;  // race frames between "races agree" lines
 constexpr auto kStatsInterval = std::chrono::seconds(10);
 constexpr auto kGone = std::chrono::seconds(30);          // a client heard from no more is out of the room
 constexpr auto kStillRacing = std::chrono::seconds(10);   // a racing client quiet this long counts as done
 constexpr auto kReopenWait = std::chrono::seconds(30);    // the most a reopen waits for racing games
+// A human whose input stops coming while other games wait on it (its game crashed, hung or lost
+// its connection, or a desync ended its race early) is dropped after this long: every game drives
+// its racer with no input from the same race frame on (Kind::Drop), so the race goes on for the
+// rest instead of each game timing it out on its own frame.
+constexpr auto kDropStall = std::chrono::seconds(5);       // MKW100_NETPLAY_DROP_SECONDS changes it
+// At the start barrier a game still loading pings every second; one heard from no more for this
+// long while another is ready (it crashed or closed while loading) is dropped from race frame 0.
+// Longer than kDropStall: loading can hold the game thread for seconds.
+constexpr auto kDropLoading = std::chrono::seconds(15);
+constexpr auto kDropRepeat = std::chrono::seconds(1);     // Drop again, for a lost datagram
 
 struct Entry {
     uint32_t frame = kNoFrame;
@@ -113,10 +126,10 @@ class Relay {
 public:
     Relay(const NetplayRelay::Options& options, Socket socket)
         : options_(options), socket_(socket), ring_(kSlots), owner_(kSlots, -1), lowest_(kSlots, kNoFrame),
-          newest_(kSlots, kNoFrame), ready_(kSlots, false), desynced_(kSlots, false), members_(kSlots),
+          newest_(kSlots, kNoFrame), dropFrom_(kSlots, kNoFrame), advanced_(kSlots), ready_(kSlots, false), desynced_(kSlots, false), members_(kSlots),
           lagMs_(EnvNumber("MKW100_NETPLAY_RELAY_LAG")), lossPercent_(std::min(EnvNumber("MKW100_NETPLAY_RELAY_LOSS"), 90u)),
+          dropStall_(EnvNumber("MKW100_NETPLAY_DROP_SECONDS") ? std::chrono::seconds(EnvNumber("MKW100_NETPLAY_DROP_SECONDS")) : kDropStall),
           tokens_(std::random_device{}()) {
-        for (auto& slot : ring_) slot.resize(kRing);
         if (lagMs_ || lossPercent_) {
             RT_LOGF("netplay-relay", "test link for every client but slot 0: %u ms each way, %u%% loss\n", lagMs_, lossPercent_);
         }
@@ -147,6 +160,7 @@ public:
             }
             RoomAndStart(now);
             DropGone(now);
+            DropStalled(now);
             if (started_ && reopenAsked_ != Clock::time_point{}) {
                 bool racing = false;
                 for (const Client& client : clients_) {
@@ -375,6 +389,7 @@ private:
         for (auto& slot : ring_) std::fill(slot.begin(), slot.end(), Entry{});
         std::fill(lowest_.begin(), lowest_.end(), kNoFrame);
         std::fill(newest_.begin(), newest_.end(), kNoFrame);
+        std::fill(dropFrom_.begin(), dropFrom_.end(), kNoFrame);
         std::fill(ready_.begin(), ready_.end(), false);
         std::fill(desynced_.begin(), desynced_.end(), false);
         checks_.clear();
@@ -604,30 +619,116 @@ private:
         SendWelcome(clients_.back());
     }
 
-    bool Has(uint32_t slot, uint32_t frame) const { return ring_[slot][frame % kRing].frame == frame; }
+    bool Has(uint32_t slot, uint32_t frame) const { return !ring_[slot].empty() && ring_[slot][frame % kRing].frame == frame; }
 
     void HandleInput(Client& client, const Header& header, const uint8_t* data, size_t size) {
         if (!Owns(client, header.slot) || header.count == 0 || header.count > kSendWindow ||
             size != sizeof(Header) + header.count * kStateBytes || header.newest + 1 < header.count) {
             return;
         }
-        raceStarted_ = true;
+        if (!raceStarted_) {
+            // Every human's stall clock starts with the race's first input.
+            std::fill(advanced_.begin(), advanced_.end(), Clock::now());
+            raceStarted_ = true;
+        }
         ready_[header.slot] = true;
         if (header.ack != kNoFrame && (client.ack == kNoFrame || header.ack > client.ack)) {
             client.ack = header.ack;
             client.ackChanged = Clock::now();
         }
         const uint32_t first = header.newest + 1 - header.count;
+        if (ring_[header.slot].empty()) ring_[header.slot].resize(kRing);
         for (uint32_t i = 0; i < header.count; ++i) {
             const uint32_t frame = first + i;
+            if (frame >= dropFrom_[header.slot]) break;  // dropped: every game drives its racer with no input
             Entry& entry = ring_[header.slot][frame % kRing];
             if (entry.frame == frame) continue;
             entry.frame = frame;
             std::memcpy(entry.state.data(), data + sizeof(Header) + i * kStateBytes, kStateBytes);
             fresh_.emplace_back(header.slot, frame);
             if (lowest_[header.slot] == kNoFrame || frame < lowest_[header.slot]) lowest_[header.slot] = frame;
-            if (newest_[header.slot] == kNoFrame || frame > newest_[header.slot]) newest_[header.slot] = frame;
+            if (newest_[header.slot] == kNoFrame || frame > newest_[header.slot]) {
+                newest_[header.slot] = frame;
+                advanced_[header.slot] = Clock::now();
+            }
         }
+    }
+
+    // Race frames below this are known for `slot` (0: none yet).
+    uint32_t Reach(uint32_t slot) const { return newest_[slot] == kNoFrame ? 0 : newest_[slot] + 1; }
+
+    // During a race: a human whose input has not moved on for kDropStall while a game is further on
+    // (waiting on it) is dropped from the first race frame the relay lacks, and every client hears so
+    // (again every kDropRepeat, for a lost datagram; a game that comes back hears it too and drives its
+    // own racer with no input from then on, so it stays in step). The host's own game runs this relay
+    // unless it is a lobby room, so its slot 0 is only dropped there.
+    void DropStalled(Clock::time_point now) {
+        if (!started_) return;
+        if (!raceStarted_) {
+            DropLoading(now);
+            SendDrops(now);
+            return;
+        }
+        uint32_t ahead = 0;  // the furthest a game (not a test tool) has come
+        for (uint32_t slot = 0; slot < humans_; ++slot) {
+            if (owner_[slot] >= 0 && !clients_[size_t(owner_[slot])].tool && dropFrom_[slot] == kNoFrame) {
+                ahead = std::max(ahead, Reach(slot));
+            }
+        }
+        for (uint32_t slot = 0; slot < humans_; ++slot) {
+            if (dropFrom_[slot] != kNoFrame || owner_[slot] < 0 || (slot == 0 && !options_.lobbyRoom)) continue;
+            const uint32_t reach = Reach(slot);
+            if (reach >= ahead || now - advanced_[slot] < dropStall_) continue;
+            // The first frame missing from the ring (a run lost before the game went quiet), or the next one.
+            uint32_t from = reach;
+            const uint32_t low = lowest_[slot] == kNoFrame ? reach : std::max(lowest_[slot], reach > kRing ? reach - kRing : 0u);
+            for (uint32_t frame = reach; frame-- > low;) {
+                if (!Has(slot, frame)) from = frame;
+            }
+            dropFrom_[slot] = from;
+            const Client& client = clients_[size_t(owner_[slot])];
+            RT_LOGF("netplay-relay",
+                    "slot %u (%s): no new input for %lld s while a game is at race frame %u; dropped from race frame %u "
+                    "(every game drives its racer with no input from there)%s\n",
+                    slot, members_[slot].name.data(),
+                    (long long)std::chrono::duration_cast<std::chrono::seconds>(now - advanced_[slot]).count(), ahead, from,
+                    client.left ? ", it had left" : "");
+            lastDrop_ = {};
+        }
+        SendDrops(now);
+    }
+
+    // At the start barrier: a game not ready and heard from no more for kDropLoading while another is
+    // ready. It counts as ready from then on (ReadySet), so the waiting games start the countdown.
+    void DropLoading(Clock::time_point now) {
+        bool someReady = false;
+        for (uint32_t slot = 0; slot < humans_; ++slot) someReady = someReady || ready_[slot];
+        if (!someReady) return;
+        for (uint32_t slot = 0; slot < humans_; ++slot) {
+            if (ready_[slot] || dropFrom_[slot] != kNoFrame || owner_[slot] < 0 || (slot == 0 && !options_.lobbyRoom)) continue;
+            const Client& client = clients_[size_t(owner_[slot])];
+            if (now - client.lastHeard < kDropLoading) continue;
+            dropFrom_[slot] = 0;
+            ready_[slot] = true;
+            RT_LOGF("netplay-relay", "slot %u (%s): nothing heard for %lld s while loading; dropped from the start (its racer gets no input)\n",
+                    slot, members_[slot].name.data(),
+                    (long long)std::chrono::duration_cast<std::chrono::seconds>(now - client.lastHeard).count());
+            lastDrop_ = {};
+        }
+    }
+
+    void SendDrops(Clock::time_point now) {
+        if (now - lastDrop_ < kDropRepeat) return;
+        bool any = false;
+        for (uint32_t slot = 0; slot < humans_; ++slot) {
+            if (dropFrom_[slot] == kNoFrame) continue;
+            any = true;
+            for (Client& client : clients_) {
+                const Header header = MakeHeader(Kind::Drop, slot, 0, dropFrom_[slot], kNoFrame, client.token, race_);
+                Send(client, &header, sizeof(header));
+            }
+        }
+        if (any) lastDrop_ = now;
     }
 
     // Packs records into Bundle datagrams for one client.
@@ -697,7 +798,12 @@ private:
         for (uint32_t slot = 0; slot < humans_; ++slot) {
             if (Owns(client, slot) || lowest_[slot] == kNoFrame) continue;
             const uint32_t from = client.ack == kNoFrame ? lowest_[slot] : std::max(client.ack + 1, lowest_[slot]);
-            const uint32_t to = std::min(newest_[slot], from + kResendFrames - 1);
+            const bool behind = client.ack != kNoFrame && newest_[slot] != kNoFrame && newest_[slot] > client.ack + 2 * kResendFrames;
+            uint32_t to = std::min(newest_[slot], from + (behind ? kCatchUpFrames : kResendFrames) - 1);
+            if (dropFrom_[slot] != kNoFrame && to != kNoFrame && to >= dropFrom_[slot]) {
+                if (dropFrom_[slot] == 0) continue;
+                to = dropFrom_[slot] - 1;
+            }
             for (uint32_t frame = from; frame <= to && to != kNoFrame;) {
                 if (!Has(slot, frame)) {
                     ++frame;
@@ -760,6 +866,9 @@ private:
     std::vector<std::vector<Entry>> ring_;
     std::vector<int> owner_;
     std::vector<uint32_t> lowest_, newest_;
+    std::vector<uint32_t> dropFrom_;            // a dropped human's first race frame with no input (kNoFrame: racing)
+    std::vector<Clock::time_point> advanced_;   // when each human's newest race frame last moved on
+    Clock::time_point lastDrop_{};              // the last Drop round
     std::vector<bool> ready_, desynced_;
     std::vector<Member> members_;
     bool roomDirty_ = false, started_ = false;
@@ -775,6 +884,7 @@ private:
     std::map<uint32_t, CheckEntry> checks_;
     bool raceStarted_ = false;
     uint32_t lagMs_, lossPercent_;
+    Clock::duration dropStall_;
     std::mt19937 loss_{12345};
     std::mt19937 tokens_;
     std::deque<Delayed> queue_;
