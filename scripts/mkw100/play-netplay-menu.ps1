@@ -24,8 +24,9 @@
 #               once a window searches Worldwide > VS, goes online itself and joins that room; it
 #               votes, races (the scripted driver) and votes again with the window.
 # -Bot worldwide-late (sets -OnlinePages): two headless bots find each other on Worldwide and race;
-#               the script says when (and beeps). Search Worldwide > VS then: you wait on the search
-#               page while they race, and join them for the next race (a newcomer between races).
+#               the window opens only then (the script beeps). Search Worldwide > VS: you wait on
+#               the search page while they race, and join them for the next race (a newcomer
+#               between races).
 # -FakePlayers N (with a worldwide bot): once a window searches, netplay_hub.py adds N fake players
 #               to the room. They count for the room's start and race as humans (driven by the hub),
 #               but the pages show no one past the room's view of 12 players.
@@ -148,13 +149,19 @@ function Send-LobbyTrigger([int]$TriggerPort, [string]$BotLog) {
 }
 
 $windowProcs = @()
-for ($n = 0; $n -lt $Windows; ++$n) {
-    $dir = Join-Path $out "w$n"
-    New-Stage $dir $true
-    $windowProcs += Start-Process -FilePath (Join-Path $dir 'WiiCompiled.exe') -WorkingDirectory $dir -PassThru `
-        -RedirectStandardOutput (Join-Path $dir 'stdout.txt') -RedirectStandardError (Join-Path $dir 'stderr.txt')
-    Write-Host "window ${n}: $dir"
+function Start-Windows {
+    for ($n = 0; $n -lt $Windows; ++$n) {
+        $dir = Join-Path $out "w$n"
+        New-Stage $dir $true
+        $script:windowProcs += Start-Process -FilePath (Join-Path $dir 'WiiCompiled.exe') -WorkingDirectory $dir -PassThru `
+            -RedirectStandardOutput (Join-Path $dir 'stdout.txt') -RedirectStandardError (Join-Path $dir 'stderr.txt')
+        Write-Host "window ${n}: $dir"
+    }
 }
+# A late joiner's window opens only once the bots race, so its search always lands mid-race (a
+# window open from the start could find the bots while their room was still open: play-test
+# menu-1206-041747 joined their first race).
+if ($Bot -ne 'worldwide-late') { Start-Windows }
 
 # A headless bot; $Environment: variables only it gets.
 $helpers = @()
@@ -203,13 +210,16 @@ if ($Bot -eq 'worldwide') {
 Write-Host "Logs: $out\<w0|w1|bot...>\stderr.txt (netplay lines) and stdout.txt (race results)"
 
 $windowLog = Join-Path $out 'w0/stderr.txt'
-if ($Bot -eq 'worldwide-late' -and $windowProcs.Count -gt 0) {
-    Write-Host 'Stay in the main menu: the bots find each other and start racing first (about 2 minutes).' -ForegroundColor Yellow
+if ($Bot -eq 'worldwide-late' -and $Windows -gt 0) {
+    Write-Host 'The bots find each other and start racing first (about 2 minutes); your window opens then.' -ForegroundColor Yellow
     if (Wait-LogLine (Join-Path $out 'bot1/stderr.txt') 'race 1 starts from the menu' 480) {
-        Write-Host 'The bots are racing: search now (Nintendo WFC > Worldwide > VS). You join them for their next race.' -ForegroundColor Green
+        Start-Windows
+        Write-Host 'The bots are racing. In the window: Nintendo WFC > Worldwide > VS. You wait on the search page while they race, then join their next race.' -ForegroundColor Green
         [Console]::Beep(880, 300)
     } else {
-        Write-Host 'The bots did not start racing (see bot1\stderr.txt).' -ForegroundColor Red
+        Write-Host 'The bots did not start racing (see bot1\stderr.txt); no window opened.' -ForegroundColor Red
+        foreach ($process in $helpers) { if (!$process.HasExited) { $process.Kill() } }
+        Write-Host 'Stopped the bots.'
     }
 }
 if ($worldwide -and $windowProcs.Count -gt 0 -and (($Lobby -and $Bot -eq 'worldwide') -or $FakePlayers -gt 0)) {
