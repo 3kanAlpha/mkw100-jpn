@@ -81,5 +81,5 @@ Write-Host ''
 Write-Host "Log: $log"
 Write-Host 'Close this window to stop the server.' -ForegroundColor Cyan
 Write-Host ''
-& $exe --port $Port --rooms $Rooms --log $log
+& $exe --port $Port --rooms $Rooms --log $log --friends (Join-Path (Split-Path $log -Parent) 'mkw100-friends.txt')
 exit $LASTEXITCODE

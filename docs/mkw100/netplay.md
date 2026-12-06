@@ -384,6 +384,7 @@ refuses to start while a game is running.
 | 06.12.2026 | Your play-test (menu-1206-041747, Worldwide, 24 racers, you slot 1 of 3), then lod-24, lodreg-a, -room3, -cd, -lobby | no trick animation on your own racer (the trick itself counted): past 12 racers the CPU-type racers, so every human but slot 0, had the low-detail driver, which has no animations (`kart_lod.cpp`). Humans keep the full models now, and netplay ignores the PC's low-detail setting. lod-24 (2 clients, 24 racers): "racer 1 is a netplay human" on both, same race (`6de4448bc9160e7e`). At 8 racers nothing changes: a `e3cd9bc633793b17`, cd `18cd88d952fb4da2`, lobby `2652a4555bd5254b`, room3 same on all three |
 | 06.12.2026 | Your 13-human test (menu-1206-045858: you, 11 fakes, the bot as slot 12): froze for minutes; then ink-a, hang-a, wfc-ink-a/b, f1-a..d, rec-a/b/c (a, cd, lobby, room3) | not a desync: the bot crashed when its own racer (slot 12, a CPU-type racer) was inked (`Effects::Player` has only some ink effects for a CPU-type racer), and every other game waited on it, then each timed it out after 60 s on its own frame. Fixed: the ink guard (wfc-ink-a: 8 catches in the bot's own race, no crash; wfc-ink-b: slot 12 of 13 humans, races 1 and 2 the same on both games), and stall recovery, protocol 5 (hang-a: client 1 of 3 stopped 20 s at race frame 900, dropped from 903 after 5 s, same race on all three `99e393cfff7b5116`). The first version dropped a game loading for 35 s in rec-a-room3 (still the same races): the loading keepalive fixed it (rec-c-room3: no drop). ink-a (24 racers, 11 fakes, bloopers) same race `5031eaa01b03c056`. At 8 racers nothing changes: a `e3cd9bc633793b17`, cd `18cd88d952fb4da2`, lobby `2652a4555bd5254b`, room3 same on all three. Friend codes (F1) kept across runs (f1-d). Two runs hit the webgpu_dawn startup crash (not ours). Fakes are not shown in the globe or vote pages: they are network-only test players |
 | 06.12.2026 | Item sweep (sweep-a-*, b-4): every item 0-18 in turn, 24 racers, 11 fakes, the second game at slot 12 (`run-netplay.ps1 -HighSlot`, its own racer past 12 as the 13th human of a room), `-GiveItem` every 300 frames, 1 lap | the scripted drivers stay at the back, so back-of-the-pack items hardly come up by themselves (the user's point); handing them out covers every item. All 19 the same race on both games, no crash, no drop, no desync (9-14 rounds used per item). The first mushroom run crawled at 2 race frames/s on the second game (no crash, the drop rightly stayed off since it moved on); its rerun passed: PC load, not the item |
+| 06.12.2026 | F2 friend presence: f2-a, f2-b (one game serving the lobby, `netplay_friend.py` fakes), the server's `--friends` file, f1-f2, rec-f2-a, rec-f2-room3 | the friend list's status now comes from the lobby (Presence / Friends): a fake friend in an open room showed as search type 3, offline as 1, online as 2; a code sent with another key is refused (taken), and the binding is kept in a file. f2-a found the fake tool's Presence 4 bytes short of the C struct (padded to 144), which the lobby ignored; fixed in the tool. f1-f2: code and friend kept across runs; a `e3cd9bc633793b17` unchanged; room3 the same 2 races on all 3 games |
 
 3-4 headless clients on one PC are slow (about 7 race frames/s here, 14.8 GB RAM and an integrated
 GPU: every client draws a 3-4 player split screen). `run-netplay.ps1 -Laps 1 -Render30 -FinishAt 4200`
@@ -636,6 +637,39 @@ Steps, each with a headless test and a play-test:
      saved; run 2 the same id and code, "1 friend(s) in the roster 0:type 3 buddy id 123456789". The
      secret key per licence (server binding) waits for F2, where the server first sees ids. Not yet
      play-tested: registering a code on the stock page, the code shown on the friend list.
+   - **F2 done headless (06.12.2026, `netplay_lobby.cpp`, `netplay_wfc.cpp`):** the stock friend
+     list asks `RKNet::Controller::GetFriendSearchType` (0x80659FA4) for each friend, which reads
+     the controller's `friends[i]` (+0x25EC, 12 bytes each): not added back (+9) or DWC status (+8)
+     zero -> 1, offline; room status (+5) zero -> 2, online; 2-4 and 11-14 as they are (3 open
+     friend room, 4 in one); 5 and 8 worldwide (5-10 by region). The stock MainLoop filled them from
+     DWC's GameSpy status (`UpdateStatusDatas` 0x8065A0B4, through `DWC::GetFriendStatusData`
+     0x800CE190); our login replaces that loop, so they stayed offline. Now, every 2 s while logged
+     in, the game sends the lobby a Presence (lobby kind 8): its profile id, its key, its status (2
+     online, 5 Worldwide, 8 battle; friend rooms come with F3), its room's players, and the
+     roster's profile ids; the lobby answers Friends (kind 9) with each friend's status, and the
+     game writes them into `friends[i]` (status, players, race, room id; DWC status 1 when online).
+     A friend's worldwide status shows as online for now: Join there needs F3. A friend whose
+     Presence is 10 s old is offline.
+     - **Code binding:** the key is a hash of the licence's DWC login ids (its random user id with
+       the profile id), which no other licence has and the game never shows (a friend code is the
+       profile id's alone). The lobby binds each profile id to the first key it sees; Presence with
+       that id and another key gets Friends with the "taken" flag and nothing else, so nobody can
+       pose as a friend whose code they know. `mkw100-server --friends FILE` keeps the bindings
+       across restarts (`host-online-server.ps1` uses `build-server/logs/mkw100-friends.txt`), as
+       does `MKW100_NETPLAY_FRIEND_KEYS=FILE` for a lobby a game serves; without one they last until
+       the lobby stops. The lobby's version stays 3: a lobby of an older build ignores Presence, and
+       friends then just show offline.
+     - **Fake friends:** `scripts/mkw100/netplay_friend.py --lobby HOST:PORT --pid N [--status S
+       --players P --room R --friend PID ...]` acts as a game logged in with profile id N (it prints
+       N's friend code), and prints what the lobby says about its friends.
+     - **Tests:** f2-b (the f1-d save, profile 2020226050 with friend 123456789, the game serving the
+       lobby; fakes): friend 0 offline (search type 1) -> fake A online in an open room with 4
+       players -> "status 3, friend list search type 3"; A saw the game online (status 2 in the
+       menu, 5 with 1 player once it searched Worldwide); fakes B and C with the game's and A's
+       profile ids and other keys were refused (taken); A gone -> offline after 10 s; A back with
+       status 2 -> search type 2. The game's key was the same in f2-a and f2-b. The standalone
+       server loaded a binding from its `--friends` file and refused another key for it after the
+       restart. Not yet play-tested: the stock friend list's icons for an online friend.
 
 Play-tested (04.12.2026, ww-play-a, `play-netplay-menu.ps1 -Windows 1 -Bot worldwide`): the bot
 joined the user's Worldwide room and both voted. In the stock race section 0x68 MKW100's racer count

@@ -24,10 +24,12 @@ namespace {
 
 void Usage(std::FILE* to) {
     std::fprintf(to,
-                 "usage: mkw100-server [--port PORT] [--rooms FIRST-LAST] [--log FILE]\n"
+                 "usage: mkw100-server [--port PORT] [--rooms FIRST-LAST] [--log FILE] [--friends FILE]\n"
                  "  --port PORT         the lobby's UDP port (default %u)\n"
                  "  --rooms FIRST-LAST  the race rooms' UDP ports, one a group (default %u-%u)\n"
-                 "  --log FILE          also append the log to FILE\n",
+                 "  --log FILE          also append the log to FILE\n"
+                 "  --friends FILE      keep which game owns each friend code in FILE (else until the\n"
+                 "                      server stops)\n",
                  unsigned(NetplayLobby::kDefaultPort), unsigned(NetplayLobby::kDefaultRoomPort),
                  unsigned(NetplayLobby::kDefaultRoomPort + NetplayLobby::kDefaultRoomPorts - 1));
 }
@@ -69,6 +71,8 @@ int main(int argc, char** argv) {
                 std::fprintf(stderr, "mkw100-server: cannot write the log file %s\n", path);
                 return 2;
             }
+        } else if (arg == "--friends" && hasValue) {
+            NetplayLobby::SetFriendKeysFile(argv[++i]);
         } else if (arg == "-h" || arg == "--help") {
             Usage(stdout);
             return 0;

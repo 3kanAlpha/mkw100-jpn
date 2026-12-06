@@ -12,6 +12,10 @@
 //   Ping    client -> lobby  every second while in a group (a member quiet for kGone is dropped)
 //   Refuse  lobby -> client  (unused since version 3: games of another build or pack get groups of
 //                            their own)
+//   Presence client -> lobby PresenceBody: this game's profile id, its key, its status and its
+//                            friends' profile ids; every 2 s while logged in to the online menus
+//   Friends lobby -> client  FriendsBody: each of those friends' status; flags kFriendsTaken: the
+//                            profile id is another game's (bound to another key), nothing else
 
 #include "netplay_lobby.h"
 
@@ -23,6 +27,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <map>
@@ -50,7 +55,9 @@ constexpr auto kSearchEvery = std::chrono::milliseconds(500);
 constexpr auto kPingEvery = std::chrono::seconds(1);
 constexpr size_t kLobbyNameBytes = 16;
 
-enum class LobbyKind : uint8_t { Search = 1, Group = 2, Packet = 3, Leave = 4, Suspend = 5, Ping = 6, Refuse = 7 };
+enum class LobbyKind : uint8_t {
+    Search = 1, Group = 2, Packet = 3, Leave = 4, Suspend = 5, Ping = 6, Refuse = 7, Presence = 8, Friends = 9
+};
 
 struct LobbyHeader {
     uint32_t magic = kLobbyMagic;
@@ -85,6 +92,35 @@ struct GroupBody {
     uint8_t totalMembers = 0;
 };
 static_assert(sizeof(GroupBody) == 28);
+
+// Friend presence (step 5, F2). A lobby of an older build ignores Presence: friends stay offline.
+constexpr uint8_t kFriendsTaken = 1;  // Friends' flags
+struct PresenceBody {
+    uint32_t pid = 0;
+    uint32_t groupId = 0;
+    uint64_t key = 0;
+    uint8_t status = 0;
+    uint8_t players = 0;
+    uint8_t race = 0;
+    uint8_t friendCount = 0;
+    uint32_t friends[NetplayLobby::kPresenceFriends] = {};
+};
+static_assert(sizeof(PresenceBody) == 144);
+struct FriendEntry {
+    uint32_t pid = 0;
+    uint32_t groupId = 0;
+    uint8_t online = 0;
+    uint8_t status = 0;
+    uint8_t players = 0;
+    uint8_t race = 0;
+};
+static_assert(sizeof(FriendEntry) == 12);
+struct FriendsBody {
+    uint8_t count = 0;
+    uint8_t pad[3] = {};
+    FriendEntry entries[NetplayLobby::kPresenceFriends] = {};
+};
+static_assert(sizeof(FriendsBody) == 364);
 
 template <class Body>
 std::vector<uint8_t> Datagram(LobbyKind kind, uint8_t aid, uint8_t flags, const Body* body, size_t bodySize = sizeof(Body)) {
@@ -178,6 +214,7 @@ public:
         if (socket_ == kNoSocket) return false;
         firstRoomPort_ = firstRoomPort;
         roomPorts_ = std::max<uint16_t>(roomPorts, 1);
+        LoadKeys();
         std::thread([this] { Run(); }).detach();
         return true;
     }
@@ -251,10 +288,110 @@ private:
                 SendGroup(*group);  // its members' pages follow it (a newcomer's search page goes on to the vote)
             }
             return;
+        case LobbyKind::Presence:
+            if (bodySize >= int(sizeof(PresenceBody))) {
+                PresenceBody presence;
+                std::memcpy(&presence, body, sizeof(presence));
+                HandlePresence(presence, from);
+            }
+            return;
         default:
             return;
         }
     }
+
+    // ---- friend presence ----
+    //
+    // A profile id (the number behind a friend code) belongs to the first key the lobby sees with it:
+    // a hash of the licence's DWC user id, which the game never shows or sends to others (friend
+    // codes come from the profile id alone). Another game with the same profile id but another key
+    // gets kFriendsTaken and nothing else, so nobody can pose as a friend whose code they know. The
+    // bindings stay in the lobby's keys file when it has one (SetFriendKeysFile), else for as long as
+    // the lobby runs. A game that sent no Presence for kGone is offline.
+    struct PresenceEntry {
+        uint64_t key = 0;
+        Clock::time_point heard{};
+        bool seen = false;  // sent Presence since the lobby started (a file's binding alone: offline)
+        PresenceBody last;
+        Clock::time_point lastRefusal{};
+    };
+
+    void LoadKeys() {
+        if (keysPath_.empty()) return;
+        FILE* file = std::fopen(keysPath_.c_str(), "r");
+        if (!file) return;
+        unsigned long pid = 0;
+        unsigned long long key = 0;
+        uint32_t loaded = 0;
+        while (std::fscanf(file, "%lu %llx", &pid, &key) == 2) {
+            if (pid && key && presence_.find(uint32_t(pid)) == presence_.end()) {
+                presence_[uint32_t(pid)].key = key;
+                ++loaded;
+            }
+        }
+        std::fclose(file);
+        RT_LOGF("netplay", "lobby: %u friend code binding(s) from %s\n", loaded, keysPath_.c_str());
+    }
+
+    void SaveKey(uint32_t pid, uint64_t key) {
+        if (keysPath_.empty()) return;
+        FILE* file = std::fopen(keysPath_.c_str(), "a");
+        if (!file) return;
+        std::fprintf(file, "%u %016llx\n", pid, static_cast<unsigned long long>(key));
+        std::fclose(file);
+    }
+
+    void HandlePresence(const PresenceBody& presence, const sockaddr_in& from) {
+        if (presence.pid == 0 || presence.key == 0) return;
+        const auto now = Clock::now();
+        auto [it, added] = presence_.try_emplace(presence.pid);
+        PresenceEntry& entry = it->second;
+        if (added || entry.key == 0) {
+            entry.key = presence.key;
+            SaveKey(presence.pid, presence.key);
+            RT_LOGF("netplay", "lobby: profile %u is bound to its first game's key\n", presence.pid);
+        } else if (entry.key != presence.key) {
+            if (now - entry.lastRefusal >= std::chrono::seconds(60)) {
+                entry.lastRefusal = now;
+                RT_LOGF("netplay", "lobby: a game sent profile %u with another key; refused (the code is taken)\n",
+                        presence.pid);
+            }
+            const auto out = Datagram<FriendsBody>(LobbyKind::Friends, kNoAid, kFriendsTaken, nullptr);
+            SendTo(socket_, out.data(), out.size(), from);
+            return;
+        }
+        if (!entry.seen || now - entry.heard >= kGone || entry.last.status != presence.status ||
+            entry.last.groupId != presence.groupId) {
+            RT_LOGF("netplay", "lobby: profile %u is online, status %u, %u player(s), room %u\n", presence.pid,
+                    unsigned(presence.status), unsigned(presence.players), presence.groupId);
+        }
+        entry.seen = true;
+        entry.heard = now;
+        entry.last = presence;
+        FriendsBody reply;
+        const uint32_t count = std::min<uint32_t>(presence.friendCount, NetplayLobby::kPresenceFriends);
+        for (uint32_t i = 0; i < count; ++i) {
+            const uint32_t pid = presence.friends[i];
+            if (!pid || pid == presence.pid) continue;
+            FriendEntry& out = reply.entries[reply.count++];
+            out.pid = pid;
+            const auto found = presence_.find(pid);
+            if (found == presence_.end() || !found->second.seen || now - found->second.heard >= kGone) continue;
+            const PresenceBody& last = found->second.last;
+            out.online = 1;
+            out.status = last.status;
+            out.players = last.players;
+            out.race = last.race;
+            out.groupId = last.groupId;
+        }
+        const auto out = Datagram(LobbyKind::Friends, kNoAid, 0, &reply);
+        SendTo(socket_, out.data(), out.size(), from);
+    }
+
+public:
+    void SetKeysFile(const std::string& path) { keysPath_ = path; }
+
+private:
 
     // The member that a sender's packets are copied from, for the members it doesn't see: the host,
     // whom every view has (the host itself: its first other member).
@@ -472,7 +609,11 @@ private:
     uint16_t firstRoomPort_ = 0, roomPorts_ = 1, nextRoom_ = 0;
     uint32_t nextId_ = 1;
     std::map<uint32_t, LobbyGroup> groups_;
+    std::map<uint32_t, PresenceEntry> presence_;  // profile id -> its key and newest Presence
+    std::string keysPath_;
 };
+
+std::string g_friendKeysFile;  // SetFriendKeysFile, for the lobby Serve starts
 
 // ---- the client (the game thread) ----
 
@@ -489,6 +630,31 @@ struct ClientState {
     Clock::time_point lastSent{};
 };
 ClientState g_client;
+
+// Friend presence, the client side: the lobby it goes to (resolved once per host:port) and the newest
+// Friends answer.
+struct PresenceClient {
+    std::string resolvedFor;
+    sockaddr_in lobby{};
+    bool resolved = false;
+    bool answered = false;  // a Friends arrived since FriendsAnswer last took one
+    bool taken = false;
+    std::vector<NetplayLobby::FriendPresence> friends;
+};
+PresenceClient g_presence;
+
+void TakeFriends(const LobbyHeader& header, const uint8_t* buffer, int size) {
+    g_presence.answered = true;
+    g_presence.taken = (header.flags & kFriendsTaken) != 0;
+    g_presence.friends.clear();
+    if (g_presence.taken || size < int(sizeof(LobbyHeader) + sizeof(FriendsBody))) return;
+    FriendsBody body;
+    std::memcpy(&body, buffer + sizeof(LobbyHeader), sizeof(body));
+    for (uint32_t i = 0; i < std::min<uint32_t>(body.count, NetplayLobby::kPresenceFriends); ++i) {
+        const FriendEntry& e = body.entries[i];
+        g_presence.friends.push_back({e.pid, e.online != 0, e.status, e.players, e.race, e.groupId});
+    }
+}
 
 void SendToLobby(const std::vector<uint8_t>& datagram) {
     if (g_client.socket != kNoSocket) SendTo(g_client.socket, datagram.data(), datagram.size(), g_client.lobby);
@@ -521,6 +687,7 @@ bool Serve(uint16_t port, uint16_t firstRoomPort, uint16_t roomPorts) {
     static std::unique_ptr<Server> server;
     if (server) return true;
     auto created = std::make_unique<Server>();
+    created->SetKeysFile(g_friendKeysFile);
     if (!created->Start(port, firstRoomPort, roomPorts)) {
         RT_LOGF("netplay", "lobby: port %u could not be bound\n", unsigned(port));
         return false;
@@ -593,7 +760,12 @@ void Poll(std::vector<Packet>& received) {
     sockaddr_in from{};
     for (int size; (size = Receive(g_client.socket, buffer, sizeof(buffer), from)) > 0;) {
         LobbyHeader header;
-        if (!ParseLobby(buffer, size, header) || !SameAddress(from, g_client.lobby)) continue;
+        if (!ParseLobby(buffer, size, header)) continue;
+        if (header.kind == LobbyKind::Friends && g_presence.resolved && SameAddress(from, g_presence.lobby)) {
+            TakeFriends(header, buffer, size);
+            continue;
+        }
+        if (!SameAddress(from, g_client.lobby)) continue;
         if (header.kind == LobbyKind::Group && size >= int(sizeof(header) + sizeof(GroupBody))) {
             GroupBody body;
             std::memcpy(&body, buffer + sizeof(header), sizeof(body));
@@ -634,6 +806,53 @@ void Poll(std::vector<Packet>& received) {
 }
 
 uint32_t ServedMembers() { return g_servedMembers.load(); }
+
+void SetFriendKeysFile(const std::string& path) { g_friendKeysFile = path; }
+
+void SendPresence(const std::string& host, uint16_t port, const OwnPresence& own) {
+    const std::string target = host + ":" + std::to_string(port);
+    if (g_presence.resolvedFor != target) {
+        g_presence.resolvedFor = target;
+        g_presence.resolved = Resolve(host, port, g_presence.lobby);
+        if (!g_presence.resolved) RT_LOGF("netplay", "lobby: %s could not be resolved (friends)\n", host.c_str());
+    }
+    if (!g_presence.resolved) return;
+    if (g_client.socket == kNoSocket) g_client.socket = OpenUdp(INADDR_ANY, 0);
+    if (g_client.socket == kNoSocket) return;
+    PresenceBody body;
+    body.pid = own.pid;
+    body.key = own.key;
+    body.groupId = own.groupId;
+    body.status = own.status;
+    body.players = own.players;
+    body.race = own.race;
+    for (uint32_t pid : own.friends) {
+        if (body.friendCount >= kPresenceFriends) break;
+        body.friends[body.friendCount++] = pid;
+    }
+    const auto out = Datagram(LobbyKind::Presence, kNoAid, 0, &body);
+    SendTo(g_client.socket, out.data(), out.size(), g_presence.lobby);
+}
+
+bool FriendsAnswer(std::vector<FriendPresence>& friends, bool& taken) {
+    // Poll reads the socket while this game is in a lobby group; otherwise read it here.
+    if (!g_client.active && g_client.socket != kNoSocket) {
+        uint8_t buffer[kMaxDatagram + 64];
+        sockaddr_in from{};
+        for (int size; (size = Receive(g_client.socket, buffer, sizeof(buffer), from)) > 0;) {
+            LobbyHeader header;
+            if (ParseLobby(buffer, size, header) && header.kind == LobbyKind::Friends && g_presence.resolved &&
+                SameAddress(from, g_presence.lobby)) {
+                TakeFriends(header, buffer, size);
+            }
+        }
+    }
+    if (!g_presence.answered) return false;
+    g_presence.answered = false;
+    friends = g_presence.friends;
+    taken = g_presence.taken;
+    return true;
+}
 
 bool Active() { return g_client.active; }
 const Group& Current() { return g_client.group; }

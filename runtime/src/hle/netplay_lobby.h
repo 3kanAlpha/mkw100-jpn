@@ -75,4 +75,31 @@ bool Suspended();
 // A room packet to the game at aid (through the lobby).
 void Send(uint8_t aid, const void* data, uint32_t size);
 
+// Friend presence (step 5, F2): each game logged in to the online menus tells the lobby its profile
+// id, a key only it has, its status and its friends' profile ids, every few seconds; the lobby answers
+// each friend's status. A profile id belongs to the first key the lobby saw with it.
+constexpr uint32_t kPresenceFriends = 30;  // the roster's 30 friends
+struct OwnPresence {
+    uint32_t pid = 0;
+    uint64_t key = 0;
+    uint8_t status = 0;    // RKNet::FriendStatus (2 online; 3/4 in a friend room, host/member; 5 worldwide ...)
+    uint8_t players = 0;   // its room's players
+    uint8_t race = 0;      // the room's race number
+    uint32_t groupId = 0;  // its room (F3: the friend room to join)
+    std::vector<uint32_t> friends;
+};
+struct FriendPresence {
+    uint32_t pid = 0;
+    bool online = false;
+    uint8_t status = 0, players = 0, race = 0;
+    uint32_t groupId = 0;
+};
+// The served lobby keeps its profile id bindings in this file (before Serve; none: in memory only).
+void SetFriendKeysFile(const std::string& path);
+// Sends this game's presence to the lobby at host:port (any time, in a group or not; the game thread).
+void SendPresence(const std::string& host, uint16_t port, const OwnPresence& own);
+// The lobby's newest answer, once: false when none came since the last call. taken: another game
+// holds this profile id (the answer has no friends then).
+bool FriendsAnswer(std::vector<FriendPresence>& friends, bool& taken);
+
 } // namespace NetplayLobby

@@ -258,6 +258,8 @@ void ServeLobbyOnce() {
     const char* text = std::getenv("MKW100_NETPLAY_LOBBY_SERVE");
     if (!text || !text[0]) return;
     const int port = std::atoi(text);
+    const char* keys = std::getenv("MKW100_NETPLAY_FRIEND_KEYS");  // where it keeps friend code owners
+    if (keys && keys[0]) NetplayLobby::SetFriendKeysFile(keys);
     NetplayLobby::Serve(uint16_t(port > 0 && port < 65536 ? port : NetplayLobby::kDefaultPort), RoomPort());
 }
 
@@ -805,6 +807,118 @@ void OpenHostFriends() {
     }
 }
 
+// F2, friend presence: the stock friend list shows each friend's state from the controller's
+// friends[i] (RKNet::Controller::GetFriendSearchType 0x80659FA4: not added back or DWC status +8 zero
+// -> offline; room status +5 zero -> online; 3/4 and 11-14 friend rooms; 5/8 worldwide). The stock
+// MainLoop filled them from DWC's GameSpy status (UpdateStatusDatas 0x8065A0B4); here the lobby
+// does: every 2 s while logged in, this game sends its profile id, its key, its status and its
+// friends' profile ids (NetplayLobby::SendPresence), and each answer fills friends[i].
+//
+// The key: a hash of the licence's DWC login ids (its random user id with the profile id), which only
+// this licence has and the game never shows (a friend code is the profile id's). The lobby binds a
+// profile id to the first key it sees, so a game can't take a code that is someone else's.
+constexpr uint32_t kControllerFriendStatus = 0x5;    // RKNet::StatusData.status
+constexpr uint32_t kControllerFriendDwcStatus = 0x8; // DWC_STATUS_* (0 offline, 1 online)
+constexpr auto kPresenceEvery = std::chrono::seconds(2);
+constexpr uint8_t kFriendStatusOnline = 2, kFriendStatusWorldwide = 5, kFriendStatusBattle = 8;
+
+uint64_t PresenceKey(uint32_t userData) {
+    uint64_t hash = 0xCBF29CE484222325ull ^ 0x4D4B573130304650ull;  // FNV-1a, salted ("MKW100FP")
+    for (uint32_t offset = kUserDataPseudoId; offset < kUserDataProfileId; ++offset) {
+        hash ^= Memory::Read8(userData + offset);
+        hash *= 0x100000001B3ull;
+    }
+    return hash ? hash : 1;
+}
+
+struct FriendShown {
+    uint32_t pid = 0;
+    bool online = false;
+    uint8_t status = 0;
+};
+FriendShown g_friendShown[kFriendCount];
+bool g_presenceTaken = false;
+
+// What this game's own status says to its friends; a status the friend's game can't act on yet
+// (worldwide: joining a friend there needs F3) shows as online there.
+uint8_t ShownStatus(uint8_t status) {
+    return status == kFriendStatusWorldwide || status == kFriendStatusBattle ? kFriendStatusOnline : status;
+}
+
+void FriendPresence(CpuContext* ctx) {
+    const uint32_t controller = Controller();
+    const uint32_t mgr = FriendMgr();
+    if (!controller || !mgr) return;
+    const uint32_t state = Memory::Read32(controller + kControllerState);
+    if (state != kStateIdle && state != kStateRoom) return;
+    const uint32_t userData = mgr + kFriendMgrUserData;
+    const uint32_t pid = Memory::Read32(userData + kUserDataProfileId);
+    if (Memory::Read32(userData) != kUserDataSize || pid == 0 ||
+        FriendType(Memory::Read32(userData + kUserDataAuthenticId)) != kFriendTypeLoginId) {
+        return;
+    }
+    uint32_t pids[kFriendCount] = {};
+    for (uint32_t i = 0; i < kFriendCount; ++i) {
+        const uint32_t entry = mgr + kFriendMgrDwcFriends + i * kFriendDataSize;
+        if (FriendType(Memory::Read32(entry)) == kFriendTypeProfile) pids[i] = Memory::Read32(entry + 4);
+    }
+    static auto lastSent = std::chrono::steady_clock::time_point{};
+    const auto now = std::chrono::steady_clock::now();
+    if (now - lastSent >= kPresenceEvery) {
+        lastSent = now;
+        NetplayLobby::OwnPresence own;
+        own.pid = pid;
+        own.key = PresenceKey(userData);
+        own.status = kFriendStatusOnline;
+        if (state == kStateRoom && NetplayLobby::Active()) {
+            const uint32_t roomType = Memory::Read32(controller + kControllerRoomType);
+            own.status = roomType >= 3 && roomType <= 4 ? kFriendStatusBattle : kFriendStatusWorldwide;
+            own.players = NetplayLobby::Current().totalPlayers;
+        }
+        for (uint32_t i = 0; i < kFriendCount; ++i)
+            if (pids[i]) own.friends.push_back(pids[i]);
+        uint16_t port = 0;
+        const std::string host = LobbyHost(port);
+        NetplayLobby::SendPresence(host, port, own);
+    }
+    std::vector<NetplayLobby::FriendPresence> answer;
+    bool taken = false;
+    if (!NetplayLobby::FriendsAnswer(answer, taken)) return;
+    if (taken != g_presenceTaken) {
+        g_presenceTaken = taken;
+        RT_LOGF("netplay", "wfc: %s\n", taken ? "the lobby says this friend code is another game's: friends see this game as offline"
+                                               : "the lobby takes this game's friend code again");
+    }
+    if (taken) return;
+    for (uint32_t i = 0; i < kFriendCount; ++i) {
+        const NetplayLobby::FriendPresence* found = nullptr;
+        for (const auto& f : answer)
+            if (pids[i] && f.pid == pids[i]) found = &f;
+        const bool online = found && found->online;
+        const uint8_t status = online ? ShownStatus(found->status) : 0;
+        const uint32_t slot = controller + kControllerFriends + i * 12;
+        Memory::Write32(slot + 0, online ? found->groupId : 0);  // StatusData.hostDWCgroupid
+        Memory::Write8(slot + 4, 0xFF);                           // region: any
+        Memory::Write8(slot + kControllerFriendStatus, status);
+        Memory::Write8(slot + 6, online ? found->players : 0);
+        Memory::Write8(slot + 7, online ? found->race : 0);
+        Memory::Write8(slot + kControllerFriendDwcStatus, online ? 1 : 0);
+        FriendShown& shown = g_friendShown[i];
+        if (shown.pid == pids[i] && shown.online == online && shown.status == status) continue;
+        const bool logIt = pids[i] != 0 || shown.pid != 0;
+        shown = FriendShown{pids[i], online, status};
+        if (!logIt) continue;
+        const CpuContext saved = *ctx;
+        ctx->gpr[3] = controller;
+        ctx->gpr[4] = i;
+        MKW_GUEST_FUNC(80659FA4)(ctx);  // RKNet::Controller::GetFriendSearchType: what the friend list shows
+        const uint32_t searchType = ctx->gpr[3];
+        *ctx = saved;
+        RT_LOGF("netplay", "wfc: friend %u (profile %u) is %s, status %u, friend list search type %u\n", i, pids[i],
+                online ? "online" : "offline", unsigned(status), searchType);
+    }
+}
+
 }  // namespace NetplayWfcImpl
 
 
@@ -843,6 +957,7 @@ void Netplay::WfcFrame(CpuContext* ctx) {
     RoomPump(ctx);
     RaceRoomFrame(section);
     OpenHostFriends();
+    FriendPresence(ctx);
     SaveFriendData(ctx);
     // Each change of section, top page or connection state, in the log (few: menus only).
     static uint32_t lastSection = 0xFFFFFFFEu, lastPage = 0xFFFFFFFEu, lastState = 0xFFFFFFFEu, lastBusy = 0xFFFFFFFEu;
