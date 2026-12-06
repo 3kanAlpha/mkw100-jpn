@@ -559,8 +559,36 @@ Steps, each with a headless test and a play-test:
    - `-Lobby HOST:PORT`: every game uses a separate server. The bot then waits on a private lobby
      port for the script's trigger, which the script sends once the window searches.
    With a bot, the script stops the bots and hub when the windows close.
-5. **Friends**: friend codes from our lobby (a code per licence), the friend list, joining a friend's
-   room, the friend room page with its host start.
+5. **Friends** (plan, 06.12.2026; user: friend rooms next, OpenHost). The game's own friend pages
+   stay (all named in the map: `FriendList` 0x805D1E84, `Pages::FriendList`, `Pages::FriendInfo`
+   with `OnJoinButtonClick` 0x805D6678, `Pages::FriendRoom` 0x805D7F78 with Start, Messages and Add
+   Friends, `FriendCodesController`, the licence's `RKSYS::LicenseFriends`); the network side under
+   them (DWC friend status, `RKNet::Controller::JoinFriend` 0x806564A4, `StartRoom` 0x806567D8,
+   `UpdateFriendsStatus` 0x80656B6C, `SetFriendsAddedBack` 0x80656CA0) talks to our server instead.
+   - **Codes:** the stock friend code (`DWC::CreateFriendKey` from the licence's profile id). The
+     login gives a licence without one a random profile id once, kept in its DWC user data like a
+     real login, so its code never changes. A secret key per licence (UserData) goes with it; the
+     server binds the id to the first key it sees, so nobody else can use that code on that server.
+   - **Registering:** the stock "register friend code" page and checksum. OpenHost: a friend counts
+     as added back at once (`SetFriendsAddedBack`); you only add the person you want to join, and
+     nobody has to add you.
+   - **Presence:** every few seconds a game sends the server its id and its friends' ids; the server
+     answers each: offline, online, or in a friend room (open or closed, players). The friend list's
+     stock status icons show it.
+   - **Joining (OpenHost):** Friend list → friend → Join puts you in the room that friend is in,
+     whoever hosts it. Past 12 players the room pages show views, as Worldwide does.
+   - **The room:** Friends → open a room (you host) or join one. The stock friend room page lists the
+     members; the host's Start leads to the mode (VS / Battle), the friend room vote (section 0x60)
+     and the lockstep race in the server's race room. The host picks the racer count (2-100, or
+     humans only) on the room page, with a control MKW100 adds there (the stock page has none);
+     every game shows it.
+   - **GP:** 4 races with points (each race's and the totals' results pages), the GP's overall
+     standings after race 4, then back to the room. No VR, as in stock friend rooms. Newcomers join
+     between races with the GP's points so far (the host's series goes in the Start).
+   Order, each with a headless test (two games plus `netplay_hub.py` fakes past 12) and a play-test:
+   F1 codes and registering; F2 presence on the friend list; F3 opening and joining a room, the room
+   page's members (13+ players); F4 Start, vote, race, the racer count; F5 the GP (totals, GP end,
+   newcomers). Then the internet test with a friend, which uses all of it.
 
 Play-tested (04.12.2026, ww-play-a, `play-netplay-menu.ps1 -Windows 1 -Bot worldwide`): the bot
 joined the user's Worldwide room and both voted. In the stock race section 0x68 MKW100's racer count
