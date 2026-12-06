@@ -35,11 +35,11 @@ PING, START, START_ACK = 10, 12, 13
 WHERE_ROOM = 2
 ANY_SLOT = 0xFF
 # The online lobby (netplay_lobby.cpp): LobbyHeader, SearchBody, GroupBody.
-LOBBY_MAGIC, LOBBY_VERSION = 0x4C574B4D, 3
+LOBBY_MAGIC, LOBBY_VERSION = 0x4C574B4D, 4
 LOBBY_HEADER = struct.Struct("<IBBBB")            # magic, version, kind, aid, flags
-LOBBY_SEARCH = struct.Struct("<QBBHB3x16sQ")      # build, mode, players, reserved, flags, name, pack
+LOBBY_SEARCH = struct.Struct("<QBBHB3x16sQI4x")   # build, mode, players, reserved, flags, name, pack, friend room
 LOBBY_GROUP = struct.Struct("<IBBH12sIHBB")       # id, my aid, host aid, aids, players, room address (0: the lobby's), room port, totals
-L_SEARCH, L_GROUP, L_PING = 1, 2, 6
+L_SEARCH, L_GROUP, L_PING, L_REFUSE = 1, 2, 6, 7
 SEARCH_TOOL = 1
 NO_CHOICE = 0xFF  # the fakes race the host's roster
 
@@ -70,6 +70,8 @@ def main() -> int:
     parser.add_argument("--slots", help="FIRST-LAST")
     parser.add_argument("--lobby", help="through the online lobby: HOST:PORT of the lobby")
     parser.add_argument("--players", type=int, default=1, help="--lobby: the fake member's players")
+    parser.add_argument("--friend-room", type=int, default=0,
+                        help="--lobby: join this friend room (its group id) instead of Worldwide")
     parser.add_argument("--port", type=int, help="direct play: this hub's UDP port")
     parser.add_argument("--peer", action="append", default=[], help="direct play: HOST:PORT of a real client")
     parser.add_argument("--join", help="through a host: HOST:PORT of the host's relay")
@@ -106,17 +108,23 @@ def main() -> int:
             if lobby_group:
                 lobby_sock.sendto(LOBBY_HEADER.pack(LOBBY_MAGIC, LOBBY_VERSION, L_PING, 0xFF, 0), lobby_addr)
             else:
-                search = LOBBY_SEARCH.pack(0, 1, args.players, 0, SEARCH_TOOL, b"fake players", 0)
+                mode = 6 if args.friend_room else 1  # FriendJoin / Worldwide
+                search = LOBBY_SEARCH.pack(0, mode, args.players, 0, SEARCH_TOOL, b"fake players", 0, args.friend_room)
                 lobby_sock.sendto(LOBBY_HEADER.pack(LOBBY_MAGIC, LOBBY_VERSION, L_SEARCH, 0xFF, 0) + search, lobby_addr)
         while True:
             try:
                 data, _ = lobby_sock.recvfrom(2048)
             except (BlockingIOError, ConnectionResetError):
                 break
-            if len(data) < LOBBY_HEADER.size + LOBBY_GROUP.size:
+            if len(data) < LOBBY_HEADER.size:
                 continue
             magic, version, kind, _, flags = LOBBY_HEADER.unpack_from(data)
+            if magic == LOBBY_MAGIC and version == LOBBY_VERSION and kind == L_REFUSE and not lobby_group:
+                print(f"netplay hub: the lobby refused friend room {args.friend_room} (gone, full or closed)", flush=True)
+                raise SystemExit(3)
             if magic != LOBBY_MAGIC or version != LOBBY_VERSION or kind != L_GROUP:
+                continue
+            if len(data) < LOBBY_HEADER.size + LOBBY_GROUP.size:
                 continue
             gid, _, _, _, _, address, room_port, total_players, total_members = LOBBY_GROUP.unpack_from(data, LOBBY_HEADER.size)
             # The race room: at the lobby's own address unless the group says otherwise.

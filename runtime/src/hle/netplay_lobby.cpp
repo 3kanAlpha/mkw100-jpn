@@ -2,7 +2,9 @@
 //
 // Wire: every datagram starts with Header (little-endian, as everything in MKW100's netplay).
 //   Search  client -> lobby  SearchBody; repeated every 500 ms until a Group arrives (flags: a test
-//                            tool's fake member, any build, up to kMaxGroupPlayers players)
+//                            tool's fake member, any build, up to kMaxGroupPlayers players). Mode 5
+//                            opens a friend room (a new group of its own), mode 6 joins the friend
+//                            room `group` (Refuse when it is gone, closed or full)
 //   Group   lobby -> client  GroupBody, the receiver's own view (aids 0-11), the group's totals and
 //                            its race room's port (at the lobby's address); on every change and every
 //                            second
@@ -10,12 +12,14 @@
 //   Leave   client -> lobby
 //   Suspend client -> lobby  flags 1: the group takes no new members (its vote started), 0: again
 //   Ping    client -> lobby  every second while in a group (a member quiet for kGone is dropped)
-//   Refuse  lobby -> client  (unused since version 3: games of another build or pack get groups of
-//                            their own)
+//   Refuse  lobby -> client  a friend room that can't be joined (version 4; unused in versions 3:
+//                            games of another build or pack get groups of their own)
 //   Presence client -> lobby PresenceBody: this game's profile id, its key, its status and its
 //                            friends' profile ids; every 2 s while logged in to the online menus
 //   Friends lobby -> client  FriendsBody: each of those friends' status; flags kFriendsTaken: the
 //                            profile id is another game's (bound to another key), nothing else
+//   FriendMii lobby -> client FriendMiiBody: a friend's Mii, for each friend Presence's needMii asks
+//                            for whose game sent its own (what Nintendo's servers gave a new friend)
 
 #include "netplay_lobby.h"
 
@@ -33,6 +37,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <random>
 #include <thread>
 #include <vector>
 
@@ -48,7 +53,8 @@ using Clock = std::chrono::steady_clock;
 std::atomic<uint32_t> g_servedMembers{0};
 
 constexpr uint32_t kLobbyMagic = 0x4C574B4Du;  // "MKWL"
-constexpr uint8_t kLobbyVersion = 3;  // 2: views past 12 players, test tools; 3: the lobby runs the rooms
+constexpr uint8_t kLobbyVersion = 4;  // 2: views past 12 players, test tools; 3: the lobby runs the rooms;
+                                      // 4: friend rooms (SearchBody.group), presence
 constexpr auto kGone = std::chrono::seconds(10);
 constexpr auto kGroupEvery = std::chrono::seconds(1);
 constexpr auto kSearchEvery = std::chrono::milliseconds(500);
@@ -56,7 +62,8 @@ constexpr auto kPingEvery = std::chrono::seconds(1);
 constexpr size_t kLobbyNameBytes = 16;
 
 enum class LobbyKind : uint8_t {
-    Search = 1, Group = 2, Packet = 3, Leave = 4, Suspend = 5, Ping = 6, Refuse = 7, Presence = 8, Friends = 9
+    Search = 1, Group = 2, Packet = 3, Leave = 4, Suspend = 5, Ping = 6, Refuse = 7, Presence = 8, Friends = 9,
+    FriendMii = 10
 };
 
 struct LobbyHeader {
@@ -77,8 +84,10 @@ struct SearchBody {
     uint8_t pad[3] = {};
     char name[kLobbyNameBytes] = {};
     uint64_t pack = 0;  // hash of the pack's name (the relay's): groups hold one pack each
+    uint32_t group = 0;  // mode 6 (FriendJoin): the friend room to join
+    uint32_t reserved2 = 0;
 };
-static_assert(sizeof(SearchBody) == 40);
+static_assert(sizeof(SearchBody) == 48);
 
 struct GroupBody {
     uint32_t id = 0;
@@ -104,8 +113,17 @@ struct PresenceBody {
     uint8_t race = 0;
     uint8_t friendCount = 0;
     uint32_t friends[NetplayLobby::kPresenceFriends] = {};
+    uint32_t needMii = 0;  // bit i: this game has no Mii for friends[i]
+    uint8_t miiValid = 0;  // mii holds this game's own Mii
+    uint8_t pad[3] = {};
+    uint8_t mii[NetplayLobby::kMiiBytes] = {};  // RFL::StoreData
 };
-static_assert(sizeof(PresenceBody) == 144);
+static_assert(sizeof(PresenceBody) == 224);
+struct FriendMiiBody {
+    uint32_t pid = 0;
+    uint8_t mii[NetplayLobby::kMiiBytes] = {};
+};
+static_assert(sizeof(FriendMiiBody) == 80);
 struct FriendEntry {
     uint32_t pid = 0;
     uint32_t groupId = 0;
@@ -314,6 +332,8 @@ private:
         bool seen = false;  // sent Presence since the lobby started (a file's binding alone: offline)
         PresenceBody last;
         Clock::time_point lastRefusal{};
+        bool hasMii = false;
+        std::array<uint8_t, NetplayLobby::kMiiBytes> mii{};
     };
 
     void LoadKeys() {
@@ -368,6 +388,10 @@ private:
         entry.seen = true;
         entry.heard = now;
         entry.last = presence;
+        if (presence.miiValid) {
+            entry.hasMii = true;
+            std::memcpy(entry.mii.data(), presence.mii, entry.mii.size());
+        }
         FriendsBody reply;
         const uint32_t count = std::min<uint32_t>(presence.friendCount, NetplayLobby::kPresenceFriends);
         for (uint32_t i = 0; i < count; ++i) {
@@ -386,6 +410,17 @@ private:
         }
         const auto out = Datagram(LobbyKind::Friends, kNoAid, 0, &reply);
         SendTo(socket_, out.data(), out.size(), from);
+        // The Miis it lacks, of friends whose games sent theirs (online now or before, since the lobby started).
+        for (uint32_t i = 0; i < count; ++i) {
+            if (!(presence.needMii & (1u << i))) continue;
+            const auto found = presence_.find(presence.friends[i]);
+            if (found == presence_.end() || !found->second.hasMii) continue;
+            FriendMiiBody body;
+            body.pid = presence.friends[i];
+            std::memcpy(body.mii, found->second.mii.data(), sizeof(body.mii));
+            const auto mii = Datagram(LobbyKind::FriendMii, kNoAid, 0, &body);
+            SendTo(socket_, mii.data(), mii.size(), from);
+        }
     }
 
 public:
@@ -465,23 +500,60 @@ private:
         return kNoMember;
     }
 
+    static bool FriendRoom(uint8_t mode) {
+        return mode == uint8_t(NetplayLobby::Mode::FriendHost) || mode == uint8_t(NetplayLobby::Mode::FriendJoin);
+    }
+    static uint32_t MaxPlayers(uint8_t mode) { return FriendRoom(mode) ? NetplayLobby::kMaxFriendPlayers : kMaxGroupPlayers; }
+    static const char* ModeName(uint8_t mode) {
+        if (FriendRoom(mode)) return "friend room";
+        return mode == uint8_t(NetplayLobby::Mode::Regional) ? "regional" : "worldwide";
+    }
+
+    // A friend room's id: random, as it is what friends join with (Presence shows it to them).
+    uint32_t NewFriendRoomId() {
+        for (;;) {
+            const uint32_t id = (uint32_t(random_()) & 0x7FFFFFFFu) | 0x40000000u;
+            if (groups_.find(id) == groups_.end()) return id;
+        }
+    }
+
+    void Refuse(const sockaddr_in& from, uint32_t group, const char* why) {
+        RT_LOGF("netplay", "lobby: %s can't join friend room %u: %s\n", Describe(from).c_str(), group, why);
+        const auto out = Datagram<SearchBody>(LobbyKind::Refuse, kNoAid, 0, nullptr);
+        SendTo(socket_, out.data(), out.size(), from);
+    }
+
     void Join(const sockaddr_in& from, const SearchBody& search, bool tool) {
-        const uint32_t players = tool ? std::clamp<uint32_t>(search.players, 1, kMaxGroupPlayers)
+        const uint8_t mode = search.mode == uint8_t(NetplayLobby::Mode::FriendJoin)
+                                 ? uint8_t(NetplayLobby::Mode::FriendHost)  // the room's own mode
+                                 : search.mode;
+        const uint32_t players = tool ? std::clamp<uint32_t>(search.players, 1, MaxPlayers(mode))
                                       : std::clamp<uint32_t>(search.players, 1, 4);
         LobbyGroup* target = nullptr;
-        for (auto& [id, g] : groups_) {
-            const bool sameGame = tool || !g.HasGame() || (g.build == search.build && g.pack == search.pack);
-            if (g.mode == search.mode && sameGame && !g.suspended && g.Players() + players <= kMaxGroupPlayers &&
-                g.Count() < kMaxMembers) {
-                target = &g;
-                break;
+        if (search.mode == uint8_t(NetplayLobby::Mode::FriendJoin)) {
+            const auto it = groups_.find(search.group);
+            if (it == groups_.end() || it->second.mode != mode) return Refuse(from, search.group, "there is no such room");
+            LobbyGroup& g = it->second;
+            if (!tool && g.HasGame() && (g.build != search.build || g.pack != search.pack))
+                return Refuse(from, search.group, "another MKW100 build or pack");
+            if (g.suspended) return Refuse(from, search.group, "it takes no new players now");
+            if (g.Players() + players > MaxPlayers(mode) || g.Count() >= kMaxMembers) return Refuse(from, search.group, "it is full");
+            target = &g;
+        } else if (mode != uint8_t(NetplayLobby::Mode::FriendHost)) {
+            for (auto& [id, g] : groups_) {
+                const bool sameGame = tool || !g.HasGame() || (g.build == search.build && g.pack == search.pack);
+                if (g.mode == mode && sameGame && !g.suspended && g.Players() + players <= MaxPlayers(mode) &&
+                    g.Count() < kMaxMembers) {
+                    target = &g;
+                    break;
+                }
             }
         }
         if (!target) {
-            const uint32_t id = nextId_++;
+            const uint32_t id = FriendRoom(mode) ? NewFriendRoomId() : nextId_++;
             target = &groups_[id];
             target->id = id;
-            target->mode = search.mode;
+            target->mode = mode;
         }
         uint8_t index = 0;
         while (index < kMaxMembers && target->members[index]) ++index;
@@ -502,8 +574,7 @@ private:
         }
         UpdateViews(*target);
         RT_LOGF("netplay", "lobby: %s (%s) joins group %u (%s) as member %u%s, %u players in it; host member %u\n",
-                target->members[index]->name.c_str(), Describe(from).c_str(), target->id,
-                search.mode == uint8_t(NetplayLobby::Mode::Regional) ? "regional" : "worldwide", index,
+                target->members[index]->name.c_str(), Describe(from).c_str(), target->id, ModeName(mode), index,
                 tool ? " (a test tool's fake players)" : "", target->Players(), target->host);
         SendGroup(*target);
     }
@@ -608,6 +679,7 @@ private:
     Socket socket_ = kNoSocket;
     uint16_t firstRoomPort_ = 0, roomPorts_ = 1, nextRoom_ = 0;
     uint32_t nextId_ = 1;
+    std::mt19937 random_{std::random_device{}()};
     std::map<uint32_t, LobbyGroup> groups_;
     std::map<uint32_t, PresenceEntry> presence_;  // profile id -> its key and newest Presence
     std::string keysPath_;
@@ -626,6 +698,7 @@ struct ClientState {
     bool toldSuspend = false;     // this game sent Suspend (the host repeats it with its pings)
     SearchBody search;
     std::string lobbyHost;  // as this game was given it: the race rooms are there too
+    bool refused = false;   // the lobby refused the search (a friend room that can't be joined)
     NetplayLobby::Group group;
     Clock::time_point lastSent{};
 };
@@ -640,8 +713,18 @@ struct PresenceClient {
     bool answered = false;  // a Friends arrived since FriendsAnswer last took one
     bool taken = false;
     std::vector<NetplayLobby::FriendPresence> friends;
+    std::vector<std::pair<uint32_t, std::array<uint8_t, NetplayLobby::kMiiBytes>>> miis;  // FriendMii, not taken yet
 };
 PresenceClient g_presence;
+
+void TakeFriendMiiDatagram(const uint8_t* buffer, int size) {
+    if (size < int(sizeof(LobbyHeader) + sizeof(FriendMiiBody)) || g_presence.miis.size() >= 64) return;
+    FriendMiiBody body;
+    std::memcpy(&body, buffer + sizeof(LobbyHeader), sizeof(body));
+    std::array<uint8_t, NetplayLobby::kMiiBytes> mii{};
+    std::memcpy(mii.data(), body.mii, mii.size());
+    g_presence.miis.emplace_back(body.pid, mii);
+}
 
 void TakeFriends(const LobbyHeader& header, const uint8_t* buffer, int size) {
     g_presence.answered = true;
@@ -699,7 +782,7 @@ bool Serve(uint16_t port, uint16_t firstRoomPort, uint16_t roomPorts) {
 }
 
 void Search(const std::string& host, uint16_t port, Mode mode, uint8_t localPlayers, uint64_t build, uint64_t pack,
-            const std::string& name) {
+            const std::string& name, uint32_t group) {
     Leave();
     static std::once_flag keepAlive;
     std::call_once(keepAlive, [] { std::thread(KeepAliveThread).detach(); });
@@ -714,7 +797,9 @@ void Search(const std::string& host, uint16_t port, Mode mode, uint8_t localPlay
     g_client.search.mode = uint8_t(mode);
     g_client.search.players = localPlayers ? localPlayers : 1;
     g_client.search.pack = pack;
+    g_client.search.group = group;
     g_client.lobbyHost = host;
+    g_client.refused = false;
     std::strncpy(g_client.search.name, name.c_str(), kLobbyNameBytes - 1);
     g_client.group = Group{};
     g_client.active = true;
@@ -722,8 +807,10 @@ void Search(const std::string& host, uint16_t port, Mode mode, uint8_t localPlay
     g_client.groupSuspended = false;
     g_client.toldSuspend = false;
     g_client.lastSent = Clock::time_point{};
-    RT_LOGF("netplay", "lobby: searching (%s) at %s:%u\n", mode == Mode::Regional ? "regional" : "worldwide", host.c_str(),
-            unsigned(port));
+    const char* what = mode == Mode::Regional ? "regional" : mode == Mode::FriendHost ? "opening a friend room"
+                       : mode == Mode::FriendJoin ? "joining a friend room" : "worldwide";
+    RT_LOGF("netplay", "lobby: searching (%s%s) at %s:%u\n", what,
+            mode == Mode::FriendJoin ? (" " + std::to_string(group)).c_str() : "", host.c_str(), unsigned(port));
 }
 
 void Leave() {
@@ -765,6 +852,10 @@ void Poll(std::vector<Packet>& received) {
             TakeFriends(header, buffer, size);
             continue;
         }
+        if (header.kind == LobbyKind::FriendMii && g_presence.resolved && SameAddress(from, g_presence.lobby)) {
+            TakeFriendMiiDatagram(buffer, size);
+            continue;
+        }
         if (!SameAddress(from, g_client.lobby)) continue;
         if (header.kind == LobbyKind::Group && size >= int(sizeof(header) + sizeof(GroupBody))) {
             GroupBody body;
@@ -799,6 +890,7 @@ void Poll(std::vector<Packet>& received) {
         } else if (header.kind == LobbyKind::Refuse) {
             RT_LOGF("netplay", "lobby: refused\n");
             g_client.active = false;
+            g_client.refused = true;
             g_client.group = Group{};
         }
     }
@@ -826,27 +918,33 @@ void SendPresence(const std::string& host, uint16_t port, const OwnPresence& own
     body.status = own.status;
     body.players = own.players;
     body.race = own.race;
-    for (uint32_t pid : own.friends) {
-        if (body.friendCount >= kPresenceFriends) break;
-        body.friends[body.friendCount++] = pid;
+    for (size_t i = 0; i < own.friends.size() && body.friendCount < kPresenceFriends; ++i) {
+        if (i < own.needMii.size() && own.needMii[i]) body.needMii |= 1u << body.friendCount;
+        body.friends[body.friendCount++] = own.friends[i];
+    }
+    if (own.hasMii) {
+        body.miiValid = 1;
+        std::memcpy(body.mii, own.mii.data(), sizeof(body.mii));
     }
     const auto out = Datagram(LobbyKind::Presence, kNoAid, 0, &body);
     SendTo(g_client.socket, out.data(), out.size(), g_presence.lobby);
 }
 
-bool FriendsAnswer(std::vector<FriendPresence>& friends, bool& taken) {
+bool FriendsAnswer(std::vector<FriendPresence>& friends, bool& taken,
+                   std::vector<std::pair<uint32_t, std::array<uint8_t, kMiiBytes>>>& miis) {
     // Poll reads the socket while this game is in a lobby group; otherwise read it here.
     if (!g_client.active && g_client.socket != kNoSocket) {
         uint8_t buffer[kMaxDatagram + 64];
         sockaddr_in from{};
         for (int size; (size = Receive(g_client.socket, buffer, sizeof(buffer), from)) > 0;) {
             LobbyHeader header;
-            if (ParseLobby(buffer, size, header) && header.kind == LobbyKind::Friends && g_presence.resolved &&
-                SameAddress(from, g_presence.lobby)) {
-                TakeFriends(header, buffer, size);
-            }
+            if (!ParseLobby(buffer, size, header) || !g_presence.resolved || !SameAddress(from, g_presence.lobby)) continue;
+            if (header.kind == LobbyKind::Friends) TakeFriends(header, buffer, size);
+            if (header.kind == LobbyKind::FriendMii) TakeFriendMiiDatagram(buffer, size);
         }
     }
+    miis.swap(g_presence.miis);
+    g_presence.miis.clear();
     if (!g_presence.answered) return false;
     g_presence.answered = false;
     friends = g_presence.friends;
@@ -855,6 +953,11 @@ bool FriendsAnswer(std::vector<FriendPresence>& friends, bool& taken) {
 }
 
 bool Active() { return g_client.active; }
+bool TakeRefusal() {
+    const bool refused = g_client.refused;
+    g_client.refused = false;
+    return refused;
+}
 const Group& Current() { return g_client.group; }
 // The lobby's word, or this game's own Suspend while it is the host (the lobby takes no other's).
 bool Suspended() {

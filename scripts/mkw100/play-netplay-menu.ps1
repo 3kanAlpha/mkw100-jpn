@@ -124,13 +124,13 @@ function Wait-LogLine([string]$Path, [string]$Text, [int]$Seconds) {
     return $false
 }
 
-# A test tool's Search (lobby protocol 3: header, then SearchBody) to a bot's private lobby: a bot
+# A test tool's Search (lobby protocol 4: header, then SearchBody, 8 + 48 bytes) to a bot's private lobby: a bot
 # waiting for a searching player (MKW100_NETPLAY_WFC_TEST_WAIT) counts it and goes online. Sent
 # every second until the bot's log says so (its lobby opens only once it settled in its menu).
 function Send-LobbyTrigger([int]$TriggerPort, [string]$BotLog) {
-    $bytes = [byte[]]::new(48)
+    $bytes = [byte[]]::new(56)
     [BitConverter]::GetBytes([uint32]0x4C574B4D).CopyTo($bytes, 0)
-    $bytes[4] = 3     # lobby version
+    $bytes[4] = 4     # lobby version
     $bytes[5] = 1     # Search
     $bytes[6] = 0xFF  # no aid
     $bytes[16] = 1    # mode

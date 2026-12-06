@@ -1,7 +1,9 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
 // mkw100 online lobby (docs/mkw100/netplay.md, "Plan: the game's own online menus", step 2): what
@@ -31,8 +33,10 @@ constexpr uint32_t kMaxGroupPlayers = 24;   // a Worldwide group: Netplay::kWorl
 constexpr uint32_t kMaxMembers = 100;       // games (and test tools) in a group
 constexpr uint8_t kNoAid = 0xFF;
 
-// The controller's room type: 1 VS worldwide, 2 VS regional, 3 battle worldwide, 4 battle regional.
-enum class Mode : uint8_t { Worldwide = 1, Regional = 2, BattleWorldwide = 3, BattleRegional = 4 };
+// The controller's room type: 1 VS worldwide, 2 VS regional, 3 battle worldwide, 4 battle regional,
+// 5 a friend room this game opens, 6 a friend room this game joins (by its group id).
+enum class Mode : uint8_t { Worldwide = 1, Regional = 2, BattleWorldwide = 3, BattleRegional = 4, FriendHost = 5, FriendJoin = 6 };
+constexpr uint32_t kMaxFriendPlayers = 100;  // a friend room's players (the host picks the racer count, up to 100)
 
 constexpr uint16_t kDefaultRoomPort = 7110;  // the first race room port
 constexpr uint16_t kDefaultRoomPorts = 16;     // race room ports from there (a room a group)
@@ -61,8 +65,9 @@ struct Packet {
 };
 // Starts asking the lobby at host:port for a group of this mode (repeats until it answers).
 // build and pack: the relay's hashes of this game's exe and pack name (groups hold one of each).
+// Mode FriendHost opens a new friend room (this game hosts it); FriendJoin joins friend room `group`.
 void Search(const std::string& host, uint16_t port, Mode mode, uint8_t localPlayers, uint64_t build, uint64_t pack,
-            const std::string& name);
+            const std::string& name, uint32_t group = 0);
 // Leaves the group (and the search).
 void Leave();
 // No new members for the group (the host's vote started), or again.
@@ -70,6 +75,7 @@ void Suspend(bool suspended);
 // Once per frame: reads the lobby's datagrams, keeps the group up to date and queues packets.
 void Poll(std::vector<Packet>& received);
 bool Active();               // searching or in a group
+bool TakeRefusal();          // the lobby refused the search (a friend room gone, closed or full); once
 const Group& Current();
 bool Suspended();
 // A room packet to the game at aid (through the lobby).
@@ -79,14 +85,18 @@ void Send(uint8_t aid, const void* data, uint32_t size);
 // id, a key only it has, its status and its friends' profile ids, every few seconds; the lobby answers
 // each friend's status. A profile id belongs to the first key the lobby saw with it.
 constexpr uint32_t kPresenceFriends = 30;  // the roster's 30 friends
+constexpr uint32_t kMiiBytes = 0x4C;       // RFL::StoreData
 struct OwnPresence {
     uint32_t pid = 0;
     uint64_t key = 0;
     uint8_t status = 0;    // RKNet::FriendStatus (2 online; 3/4 in a friend room, host/member; 5 worldwide ...)
     uint8_t players = 0;   // its room's players
     uint8_t race = 0;      // the room's race number
-    uint32_t groupId = 0;  // its room (F3: the friend room to join)
+    uint32_t groupId = 0;  // its room (the friend room friends join)
     std::vector<uint32_t> friends;
+    std::vector<bool> needMii;  // per friends[i]: this game has no Mii for that friend yet
+    bool hasMii = false;        // mii is this game's own Mii (from its licence)
+    std::array<uint8_t, kMiiBytes> mii{};
 };
 struct FriendPresence {
     uint32_t pid = 0;
@@ -99,7 +109,9 @@ void SetFriendKeysFile(const std::string& path);
 // Sends this game's presence to the lobby at host:port (any time, in a group or not; the game thread).
 void SendPresence(const std::string& host, uint16_t port, const OwnPresence& own);
 // The lobby's newest answer, once: false when none came since the last call. taken: another game
-// holds this profile id (the answer has no friends then).
-bool FriendsAnswer(std::vector<FriendPresence>& friends, bool& taken);
+// holds this profile id (the answer has no friends then). miis: friends' Miis (profile id, Mii) that
+// came since the last call, answer or not.
+bool FriendsAnswer(std::vector<FriendPresence>& friends, bool& taken,
+                   std::vector<std::pair<uint32_t, std::array<uint8_t, kMiiBytes>>>& miis);
 
 } // namespace NetplayLobby

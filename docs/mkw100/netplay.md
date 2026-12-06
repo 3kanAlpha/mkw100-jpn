@@ -385,6 +385,7 @@ refuses to start while a game is running.
 | 06.12.2026 | Your 13-human test (menu-1206-045858: you, 11 fakes, the bot as slot 12): froze for minutes; then ink-a, hang-a, wfc-ink-a/b, f1-a..d, rec-a/b/c (a, cd, lobby, room3) | not a desync: the bot crashed when its own racer (slot 12, a CPU-type racer) was inked (`Effects::Player` has only some ink effects for a CPU-type racer), and every other game waited on it, then each timed it out after 60 s on its own frame. Fixed: the ink guard (wfc-ink-a: 8 catches in the bot's own race, no crash; wfc-ink-b: slot 12 of 13 humans, races 1 and 2 the same on both games), and stall recovery, protocol 5 (hang-a: client 1 of 3 stopped 20 s at race frame 900, dropped from 903 after 5 s, same race on all three `99e393cfff7b5116`). The first version dropped a game loading for 35 s in rec-a-room3 (still the same races): the loading keepalive fixed it (rec-c-room3: no drop). ink-a (24 racers, 11 fakes, bloopers) same race `5031eaa01b03c056`. At 8 racers nothing changes: a `e3cd9bc633793b17`, cd `18cd88d952fb4da2`, lobby `2652a4555bd5254b`, room3 same on all three. Friend codes (F1) kept across runs (f1-d). Two runs hit the webgpu_dawn startup crash (not ours). Fakes are not shown in the globe or vote pages: they are network-only test players |
 | 06.12.2026 | Item sweep (sweep-a-*, b-4): every item 0-18 in turn, 24 racers, 11 fakes, the second game at slot 12 (`run-netplay.ps1 -HighSlot`, its own racer past 12 as the 13th human of a room), `-GiveItem` every 300 frames, 1 lap | the scripted drivers stay at the back, so back-of-the-pack items hardly come up by themselves (the user's point); handing them out covers every item. All 19 the same race on both games, no crash, no drop, no desync (9-14 rounds used per item). The first mushroom run crawled at 2 race frames/s on the second game (no crash, the drop rightly stayed off since it moved on); its rerun passed: PC load, not the item |
 | 06.12.2026 | F2 friend presence: f2-a, f2-b (one game serving the lobby, `netplay_friend.py` fakes), the server's `--friends` file, f1-f2, rec-f2-a, rec-f2-room3 | the friend list's status now comes from the lobby (Presence / Friends): a fake friend in an open room showed as search type 3, offline as 1, online as 2; a code sent with another key is refused (taken), and the binding is kept in a file. f2-a found the fake tool's Presence 4 bytes short of the C struct (padded to 144), which the lobby ignored; fixed in the tool. f1-f2: code and friend kept across runs; a `e3cd9bc633793b17` unchanged; room3 the same 2 races on all 3 games |
+| 06.12.2026 | F3 friend rooms: f3-a..e (two games, the host serving the lobby; f3-e with 11 hub fakes and refused hubs), f3-r1 (the standalone server, a fake friend in a room that doesn't exist), f3-ww, f1-f3, rec-f3-a, rec-f3-room3 | Create Room opens a friend room (lobby version 4, group id in the search) and the friend joins it from the friend list: Join needs the friend's data, so the Mii now comes through the lobby (f3-c found Join doing nothing while it was pending; f3-b found the skipped Mii download from Nintendo's server disconnecting the game; f3-a found Create Room needing a friend in the licence's friend list, not just DWC's roster). f3-e: 13 players in 3 games in the friend room; a gone room and a full one refused. f3-r1: the game's refused Join goes back to the friend pages, no disconnect. f3-ww: Worldwide still reaches the race. f1-f3: code and friend kept; a `e3cd9bc633793b17` unchanged; room3 the same 2 races on all 3 games |
 
 3-4 headless clients on one PC are slow (about 7 race frames/s here, 14.8 GB RAM and an integrated
 GPU: every client draws a 3-4 player split screen). `run-netplay.ps1 -Laps 1 -Render30 -FinishAt 4200`
@@ -657,8 +658,7 @@ Steps, each with a headless test and a play-test:
        pose as a friend whose code they know. `mkw100-server --friends FILE` keeps the bindings
        across restarts (`host-online-server.ps1` uses `build-server/logs/mkw100-friends.txt`), as
        does `MKW100_NETPLAY_FRIEND_KEYS=FILE` for a lobby a game serves; without one they last until
-       the lobby stops. The lobby's version stays 3: a lobby of an older build ignores Presence, and
-       friends then just show offline.
+       the lobby stops. (F2 kept the lobby's version at 3; F3 moved it to 4, see below.)
      - **Fake friends:** `scripts/mkw100/netplay_friend.py --lobby HOST:PORT --pid N [--status S
        --players P --room R --friend PID ...]` acts as a game logged in with profile id N (it prints
        N's friend code), and prints what the lobby says about its friends.
@@ -670,6 +670,50 @@ Steps, each with a headless test and a play-test:
        status 2 -> search type 2. The game's key was the same in f2-a and f2-b. The standalone
        server loaded a binding from its `--friends` file and refused another key for it after the
        restart. Not yet play-tested: the stock friend list's icons for an online friend.
+   - **F3 done headless (06.12.2026, `netplay_lobby.cpp`, `netplay_wfc.cpp`):** Friends → Create
+     Room opens a friend room and a friend joins it from the friend list, through the lobby.
+     - **Stock flow:** WFC menu → Friends (`WFCFriendsMenu`, page 0x8D) → Create Room (needs at least
+       one friend in the licence's friend list, else message page 0x4D) or Friend Roster (page 0x96)
+       → a friend → `FriendInfo` (page 0x97), whose Join works only while the friend's status is 3
+       (an open friend room) → `FriendRoomWaiting` (page 0x9B) calls `RKNet::Controller::StartRoom`
+       (room type 5) or `JoinRoom` (0x80656704, room type 6, the friend's index at the sub's +0x1C)
+       → the friend room pages (0x9C manager, 0x9D room).
+     - **Lobby (version 4):** the Search body (48 bytes) carries a group id. Mode 5 (friend host)
+       always makes a new group with a random id (`0x40000000 | random`); mode 6 (friend join)
+       joins the group with that id. The lobby answers Refuse (kind 7) when that room doesn't
+       exist, is another build or pack, takes no newcomers, or is full (friend rooms hold up to
+       `kMaxFriendPlayers` = 100 players). The game then sets connection state 5 and a light error
+       (`Controller::SetError` type 3), and the stock page goes back with message page 0x4D.
+     - **Presence:** a game in a friend room sends status 3 (host) or 4 (member) with the group id
+       as its room, so a friend's Join knows which room to ask for (OpenHost: join whoever's room
+       your friend is in).
+     - **The friend's Mii:** the stock friend pages show a friend (and allow Join) only once its data
+       came: flag 2 of the friend's entry is "pending" until `FriendReceiver` downloads the Mii from
+       Nintendo's server (`ServerMgr` 0x806742D4), whose failure disconnected the game (state 7).
+       That download is skipped now; instead each Presence carries the licence's own Mii (76-byte
+       RFL store data, from its Mii id via `Mii::ComputeRFLStoreData` 0x8052758C) and which
+       friends' Miis are still missing, and the lobby sends those (FriendMii, kind 10). The game
+       puts them in with `Friend::SetData` (0x80519980, clears flag 2) and
+       `FriendList::UpdateStatuses`. They are not saved yet (they come again at each login).
+     - **Test registering:** `MKW100_NETPLAY_WFC_TEST_FRIEND=<profile id>` now registers the code as
+       the stock Register page does, in the licence's friend list (`FriendList::AddFriend`
+       0x805D255C) and DWC's roster at the same index, so the friend pages count it.
+       `MKW100_NETPLAY_WFC_TEST_FRIENDS=host|join` presses Friends → Create Room, or Friends →
+       Friend Roster → the friend once its status is 3 → Join.
+     - **Past 12:** `netplay_hub.py --friend-room ID` puts fake players into a friend room. The room
+       page's own count (`FriendRoomManager` +0x2AE8) shows the games in its view (12 at most), as
+       Worldwide does; the lobby's totals have everyone. `netplay_friend.py --borrow-mii PID` gives a
+       fake friend a game's Mii, so the game's friend list shows it and allows Join.
+     - **Tests:** f3-d: the host (fresh save, friend 123456789 registered) "joins group 1321141860
+       (friend room)" → page 0x9D; the joiner (the host's code registered) got the host's Mii
+       through the lobby, saw status 3, pressed Join, "joining friend 0's room 1321141860", aid 1
+       of 2 → page 0x9D. f3-e: the same with 11 hub fakes: 13 players in 3 games in the lobby's
+       group; the host's room page counts 1, then 2 (the joiner) players; a hub asking for room
+       12345 was refused ("no such room"), and one with 99 players for the real room ("it is
+       full"). f3-r1 (the standalone server as the lobby): a fake friend says it hosts room 12345
+       and lends the game's Mii; the game's Join was refused, back to state 5 and message page
+       0x4D, no disconnect. Not yet: the room page past 12 (it shows 12 at most), the host's Start
+       (F4), saving received Miis.
 
 Play-tested (04.12.2026, ww-play-a, `play-netplay-menu.ps1 -Windows 1 -Bot worldwide`): the bot
 joined the user's Worldwide room and both voted. In the stock race section 0x68 MKW100's racer count

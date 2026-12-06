@@ -58,6 +58,12 @@ constexpr uint32_t kPageWfcMain = 0x8B;            // PAGE_WFC_MAIN (Worldwide /
 constexpr uint32_t kWfcMainWorldwide = 0x230;      // WFCMainMenu: PushButton worldwideButton
 constexpr uint32_t kPageWfcModeSelect = 0x8C;      // PAGE_WFC_MODE_SELECT (VS / Battle)
 constexpr uint32_t kWfcModeVs = 0x208;             // WFCModeSelect: PushButton vsButton
+constexpr uint32_t kWfcMainFriends = 0x6D8;        // WFCMainMenu: FriendStatusButton friendsButton
+constexpr uint32_t kPageWfcFriends = 0x8D;         // PAGE_WFC_FRIENDS_MENU (Roster / Register / Create Room)
+constexpr uint32_t kWfcFriendsRoster = 0x230, kWfcFriendsCreateRoom = 0x6E0;
+constexpr uint32_t kPageFriendList = 0x96, kFriendListFirstButton = 0x268;  // FriendList: FriendButton[5]
+constexpr uint32_t kPageFriendInfo = 0x97, kFriendInfoJoin = 0x42C;          // FriendInfo: JoinFriendButton
+constexpr uint32_t kFriendButtonIndex = 0x258;     // FriendButton: u32 friendIdx
 
 // RKNet::Controller, the room side (the stock MainLoop's room branch, mirrored by the room pump).
 constexpr uint32_t kControllerRoomType = 0xE8;     // 1 VS worldwide, 2 VS regional, 3/4 battle, 5+ friends
@@ -66,6 +72,9 @@ constexpr uint32_t kControllerSubs = 0x38, kSubSize = 0x58;
 constexpr uint32_t kControllerCurrentSub = 0x291C;
 constexpr uint32_t kControllerLastSendAid = 0x360;  // u8, 0xFF when the search starts
 constexpr uint32_t kStateRoom = 6;
+constexpr uint32_t kRoomTypeFriendHost = 5, kRoomTypeFriendJoin = 6;  // StartRoom / JoinRoom
+constexpr uint32_t kSubFriendIndex = 0x1C;          // ControllerSub: the friend JoinRoom joins
+constexpr uint32_t kFriendStatusTable = 0x25EC;     // RKNet::Controller: Friend[30] (StatusData first)
 // ControllerSub
 constexpr uint32_t kSubConnectionCount = 0x8, kSubPlayerCount = 0xC, kSubAvailableAids = 0x10;
 constexpr uint32_t kSubDirectAids = 0x14, kSubGroupId = 0x18, kSubLocalPlayers = 0x20, kSubLocalAid = 0x21;
@@ -192,6 +201,48 @@ void TestFrame(CpuContext* ctx, uint32_t section) {
 
 // The test, in the online pages: Worldwide on the WFC main page, then VS on the mode page (each
 // once, a second after the page shows).
+// MKW100_NETPLAY_WFC_TEST_FRIENDS=host: Friends, then Create Room; =join: Friends, the roster, the
+// first friend, Join (once the friend list shows it in a room). Instead of Worldwide.
+void TestPressFriends(CpuContext* ctx, uint32_t page, uint32_t id, bool host) {
+    static bool pressedMain = false, pressedFriends = false, pressedFriend = false, pressedJoin = false;
+    const CpuContext saved = *ctx;
+    ctx->gpr[3] = page;
+    ctx->gpr[5] = 0;
+    if (id == kPageWfcMain && !pressedMain) {
+        pressedMain = true;
+        RT_LOGF("netplay", "wfc test: Friends is pressed\n");
+        ctx->gpr[4] = page + kWfcMainFriends;
+        MKW_GUEST_NEXT(8064BEA0)(ctx);  // Pages::WFCMainMenu::OnFriendsButtonClick
+    } else if (id == kPageWfcFriends && !pressedFriends) {
+        pressedFriends = true;
+        RT_LOGF("netplay", "wfc test: %s is pressed\n", host ? "Create Room" : "Friend Roster");
+        ctx->gpr[4] = page + (host ? kWfcFriendsCreateRoom : kWfcFriendsRoster);
+        if (host) {
+            MKW_GUEST_NEXT(8064D330)(ctx);  // Pages::WFCFriendsMenu::OnCreateRoomButtonClick
+        } else {
+            MKW_GUEST_NEXT(8064D0A0)(ctx);  // Pages::WFCFriendsMenu::OnRosterButtonClick
+        }
+    } else if (id == kPageFriendList && !host && !pressedFriend) {
+        // The first button is the first friend in the list's order (friends in rooms first).
+        const uint32_t button = page + kFriendListFirstButton;
+        const uint32_t friendIndex = Memory::Read32(button + kFriendButtonIndex);
+        const uint32_t controller = Controller();
+        const uint8_t status = controller && friendIndex < 30 ? Memory::Read8(controller + kFriendStatusTable + friendIndex * 12 + 5) : 0;
+        if (status == 3 || status == 4) {
+            pressedFriend = true;
+            RT_LOGF("netplay", "wfc test: friend %u (status %u) is pressed\n", friendIndex, unsigned(status));
+            ctx->gpr[4] = button;
+            MKW_GUEST_NEXT(805D4D08)(ctx);  // Pages::FriendList::OnFriendButtonClick
+        }
+    } else if (id == kPageFriendInfo && !host && !pressedJoin) {
+        pressedJoin = true;
+        RT_LOGF("netplay", "wfc test: Join is pressed\n");
+        ctx->gpr[4] = page + kFriendInfoJoin;
+        MKW_GUEST_NEXT(805D6678)(ctx);  // Pages::FriendInfo::OnJoinButtonClick
+    }
+    *ctx = saved;
+}
+
 void TestPressWorldwide(CpuContext* ctx) {
     static uint32_t shownPage = 0, frames = 0;
     static bool pressedMain = false, pressedMode = false;
@@ -201,7 +252,14 @@ void TestPressWorldwide(CpuContext* ctx) {
         shownPage = id;
         frames = 0;
     }
-    if (++frames != 60) return;
+    ++frames;
+    static const char* friends = std::getenv("MKW100_NETPLAY_WFC_TEST_FRIENDS");
+    if (friends && friends[0]) {
+        // Each page a second after it shows, then every second (the friend list waits for presence).
+        if (page && frames >= 60 && frames % 60 == 0) TestPressFriends(ctx, page, id, std::strcmp(friends, "host") == 0);
+        return;
+    }
+    if (frames != 60) return;
     const CpuContext saved = *ctx;
     if (id == kPageWfcMain && !pressedMain) {
         pressedMain = true;
@@ -327,8 +385,10 @@ void RoomPump(CpuContext* ctx) {
     const uint32_t state = Memory::Read32(controller + kControllerState);
     const uint32_t roomType = Memory::Read32(controller + kControllerRoomType);
     const CpuContext saved = *ctx;
-    if (state == kStateIdle && roomType >= 1 && roomType <= 4) {
-        // ConnectToAnybodyAsync: the lobby's search.
+    if (state == kStateIdle && roomType >= 1 && roomType <= kRoomTypeFriendJoin) {
+        // ConnectToAnybodyAsync (1-4), DWC_SetupGameServer (5, StartRoom: a friend room this game
+        // hosts), DWC_ConnectToGameServerByGroupID (6, JoinRoom: the friend's room, its group id from
+        // the friend's status): the lobby's search.
         Memory::Write8(controller + kControllerLastSendAid, 0xFF);
         // The search's start time (the sub's first 8 bytes): RH1Handler::Update has the host close
         // the room (action 2, suspend matching) 40 s after it, or at 6 players.
@@ -340,8 +400,14 @@ void RoomPump(CpuContext* ctx) {
         uint16_t port = 0;
         const std::string host = LobbyHost(port);
         const uint8_t localPlayers = Memory::Read8(CurrentSub(controller) + kSubLocalPlayers);
+        uint32_t group = 0;
+        if (roomType == kRoomTypeFriendJoin) {
+            const uint32_t friendIndex = Memory::Read32(CurrentSub(controller) + kSubFriendIndex);
+            group = friendIndex < 30 ? Memory::Read32(controller + kFriendStatusTable + friendIndex * 12) : 0;
+            RT_LOGF("netplay", "wfc: joining friend %u's room %u\n", friendIndex, group);
+        }
         NetplayLobby::Search(host, port, NetplayLobby::Mode(roomType),  // VS and battle groups apart
-                             localPlayers, Netplay::BuildHash(), Netplay::PackHash(), Netplay::PlayerName());
+                             localPlayers, Netplay::BuildHash(), Netplay::PackHash(), Netplay::PlayerName(), group);
         g_lastAids = 0;
         g_lastGroup = 0;
         Memory::Write32(controller + kControllerState, kStateRoom);
@@ -352,6 +418,20 @@ void RoomPump(CpuContext* ctx) {
         // The game logged out (a results page's Quit after a room race): out of the lobby's room too.
         RT_LOGF("netplay", "wfc: logged out; leaving the lobby's room\n");
         NetplayLobby::Leave();
+        return;
+    }
+    if (state == kStateRoom && NetplayLobby::TakeRefusal()) {
+        // A friend room that is gone, closed or full: as DWC's failed connect, the controller goes
+        // back to idle with a light error (RKNet::Controller::SetError 0x80656920, type 3: the
+        // waiting page shows its message, no disconnect).
+        Memory::Write32(controller + kControllerState, kStateIdle);
+        Memory::Write32(controller + kControllerRoomType, 0);
+        ctx->gpr[3] = controller;
+        ctx->gpr[4] = 3;
+        ctx->gpr[5] = 0;
+        MKW_GUEST_FUNC(80656920)(ctx);
+        *ctx = saved;
+        RT_LOGF("netplay", "wfc: the friend room can't be joined; back to the friend pages\n");
         return;
     }
     if (state != kStateRoom || !NetplayLobby::Active()) return;
@@ -687,12 +767,22 @@ void EnsureProfile(CpuContext* ctx) {
             FriendCodeText(FriendKey(ctx, userData)).c_str());
 }
 
-// MKW100_NETPLAY_WFC_TEST_FRIEND=<profile id> (tests): at the login, that profile's friend code goes in
-// the roster's first free slot as a friend key, as a code registered on the stock page ends up.
+// MKW100_NETPLAY_WFC_TEST_FRIEND=<profile id> (tests): once logged in, that profile's friend code is
+// registered as the stock Register page does: in the licence's friend list (the section's FriendList,
+// FriendList::AddFriend 0x805D255C, which the friend pages count and show) and as a friend key in
+// DWC's roster at the same index. Game thread (WfcFrame).
+constexpr uint32_t kSectionFriendList = 0x404;  // Section: FriendList* (the online sections)
 void TestRegisterFriend(CpuContext* ctx) {
-    const char* value = std::getenv("MKW100_NETPLAY_WFC_TEST_FRIEND");
+    static bool done = false;
+    static const char* value = std::getenv("MKW100_NETPLAY_WFC_TEST_FRIEND");
     const uint32_t mgr = FriendMgr();
-    if (!value || !mgr) return;
+    const uint32_t controller = Controller();
+    if (done || !value || !mgr || !controller || Memory::Read32(controller + kControllerState) != kStateIdle) return;
+    const uint32_t sectionMgr = Memory::Read32(kSectionMgr);
+    const uint32_t section = GuestRam(sectionMgr) ? Memory::Read32(sectionMgr) : 0;
+    const uint32_t list = GuestRam(section) ? Memory::Read32(section + kSectionFriendList) : 0;
+    if (!GuestRam(list)) return;
+    done = true;
     const uint32_t profile = uint32_t(std::strtoul(value, nullptr, 0));
     // The friend's code: CreateFriendKey on the licence's first copy with that profile id, put back.
     const uint32_t copy = mgr + kFriendMgrUserData;
@@ -700,20 +790,40 @@ void TestRegisterFriend(CpuContext* ctx) {
     Memory::Write32(copy + kUserDataProfileId, profile);
     const uint64_t code = FriendKey(ctx, copy);
     Memory::Write32(copy + kUserDataProfileId, own);
-    for (uint32_t i = 0; i < kFriendCount; ++i) {
-        const uint32_t entry = mgr + kFriendMgrDwcFriends + i * kFriendDataSize;
-        if (FriendType(Memory::Read32(entry)) != 0) continue;
-        const CpuContext saved = *ctx;
+    // The code goes on the guest stack below the current frame (the called functions get their own).
+    const CpuContext saved = *ctx;
+    ctx->gpr[1] = saved.gpr[1] - 0x40;
+    const uint32_t codeAt = ctx->gpr[1] + 0x10;
+    Memory::Write32(codeAt, uint32_t(code >> 32));
+    Memory::Write32(codeAt + 4, uint32_t(code));
+    ctx->gpr[3] = list;
+    ctx->gpr[4] = codeAt;
+    MKW_GUEST_FUNC(805D2778)(ctx);  // FriendList::GetFriendIdx
+    uint32_t index = ctx->gpr[3];
+    if (index >= kFriendCount) {
+        ctx->gpr[1] = saved.gpr[1] - 0x40;
+        ctx->gpr[3] = list;
+        ctx->gpr[4] = codeAt;
+        MKW_GUEST_FUNC(805D255C)(ctx);  // FriendList::AddFriend -> its index
+        index = ctx->gpr[3];
+    }
+    *ctx = saved;
+    if (index >= kFriendCount) {
+        RT_LOGF("netplay", "wfc test: friend code %s could not be added (the list is full)\n", FriendCodeText(code).c_str());
+        return;
+    }
+    const uint32_t entry = mgr + kFriendMgrDwcFriends + index * kFriendDataSize;
+    if (FriendType(Memory::Read32(entry)) == 0) {
         ctx->gpr[3] = entry;
         ctx->gpr[4] = 0;
         ctx->gpr[5] = uint32_t(code >> 32);
         ctx->gpr[6] = uint32_t(code);
         MKW_GUEST_FUNC(800EC764)(ctx);  // DWC::CreateFriendKeyToken
         *ctx = saved;
-        RT_LOGF("netplay", "wfc test: friend code %s (profile %u) registered in slot %u, type %u\n",
-                FriendCodeText(code).c_str(), profile, i, FriendType(Memory::Read32(entry)));
-        return;
     }
+    g_friendSavePending = true;
+    RT_LOGF("netplay", "wfc test: friend code %s (profile %u) registered in slot %u, roster type %u\n",
+            FriendCodeText(code).c_str(), profile, index, FriendType(Memory::Read32(entry)));
 }
 
 // The roster at the login, in the log: each friend's slot, type, buddy bit and profile id.
@@ -821,6 +931,7 @@ constexpr uint32_t kControllerFriendStatus = 0x5;    // RKNet::StatusData.status
 constexpr uint32_t kControllerFriendDwcStatus = 0x8; // DWC_STATUS_* (0 offline, 1 online)
 constexpr auto kPresenceEvery = std::chrono::seconds(2);
 constexpr uint8_t kFriendStatusOnline = 2, kFriendStatusWorldwide = 5, kFriendStatusBattle = 8;
+constexpr uint8_t kFriendStatusRoomHost = 3, kFriendStatusRoomMember = 4;  // FROOM_OPEN, FROOM_NON_HOST
 
 uint64_t PresenceKey(uint32_t userData) {
     uint64_t hash = 0xCBF29CE484222325ull ^ 0x4D4B573130304650ull;  // FNV-1a, salted ("MKW100FP")
@@ -838,6 +949,64 @@ struct FriendShown {
 };
 FriendShown g_friendShown[kFriendCount];
 bool g_presenceTaken = false;
+
+// The licence's Mii as RFL::StoreData (what the stock profile upload sent Nintendo's servers, and
+// what a new friend's game downloaded): Mii::ComputeRFLStoreData (0x8052758C) from the licence's
+// CreateID (+0x16), read from the console's Mii database. False when the licence has none.
+constexpr uint32_t kLicenseMiiCreateId = 0x16;
+constexpr uint32_t kLicenseFriendData = 0x59D0;     // FriendData[30] (0x1C0 each): the friend list's
+constexpr uint32_t kFriendListEntrySize = 0x1D8;    // FriendList (UI): FriendListEntry[30]
+constexpr uint32_t kFriendListEntryFriend = 0x8;    // FriendListEntry: Friend (vtable first)
+constexpr uint32_t kFriendFlags = 0x18;             // Friend: u16 flags; 2: its data (Mii) is not here yet
+bool OwnMii(CpuContext* ctx, std::array<uint8_t, NetplayLobby::kMiiBytes>& mii) {
+    const uint32_t license = CurrentLicense();
+    if (!license) return false;
+    const CpuContext saved = *ctx;
+    ctx->gpr[1] = saved.gpr[1] - 0x80;
+    const uint32_t dest = ctx->gpr[1] + 0x10;
+    const uint32_t createId = ctx->gpr[1] + 0x60;  // a 4-aligned copy of the licence's 8 bytes
+    for (uint32_t i = 0; i < 8; ++i) Memory::Write8(createId + i, Memory::Read8(license + kLicenseMiiCreateId + i));
+    ctx->gpr[3] = dest;
+    ctx->gpr[4] = createId;
+    MKW_GUEST_FUNC(8052758C)(ctx);  // Mii::ComputeRFLStoreData(dest, createId)
+    const bool ok = (ctx->gpr[3] & 0xFF) != 0;
+    if (ok)
+        for (uint32_t i = 0; i < mii.size(); ++i) mii[i] = Memory::Read8(dest + i);
+    *ctx = saved;
+    return ok;
+}
+
+// The section's friend list (FriendList at Section +0x404 in the online sections), or 0.
+uint32_t SectionFriendList() {
+    const uint32_t sectionMgr = Memory::Read32(kSectionMgr);
+    const uint32_t section = GuestRam(sectionMgr) ? Memory::Read32(sectionMgr) : 0;
+    const uint32_t list = GuestRam(section) ? Memory::Read32(section + 0x404) : 0;
+    return GuestRam(list) ? list : 0;
+}
+
+// A friend's Mii from the lobby into the friend list's entry, as FriendReceiver does with the data
+// it downloaded (Friend::SetData 0x80519980: the Mii, clears flag 2), then FriendList::UpdateStatuses.
+void ApplyFriendMii(CpuContext* ctx, uint32_t list, uint32_t index, const std::array<uint8_t, NetplayLobby::kMiiBytes>& mii) {
+    const uint32_t friendObj = list + index * kFriendListEntrySize + kFriendListEntryFriend;
+    const CpuContext saved = *ctx;
+    ctx->gpr[1] = saved.gpr[1] - 0x80;
+    const uint32_t data = ctx->gpr[1] + 0x20;
+    for (uint32_t i = 0; i < mii.size(); ++i) Memory::Write8(data + i, mii[i]);
+    Memory::Write32(ctx->gpr[1] + 0x8, 0);  // the 9th argument (game region), on the stack
+    ctx->gpr[3] = friendObj;
+    ctx->gpr[4] = data;
+    ctx->gpr[5] = 0;   // location
+    ctx->gpr[6] = 0;   // longitude
+    ctx->gpr[7] = 0;   // latitude
+    ctx->gpr[8] = 0;
+    ctx->gpr[9] = 0;   // Wii friend code
+    ctx->gpr[10] = 0;
+    MKW_GUEST_FUNC(80519980)(ctx);  // Friend::SetData
+    ctx->gpr[1] = saved.gpr[1] - 0x80;
+    ctx->gpr[3] = list;
+    MKW_GUEST_FUNC(805D2A50)(ctx);  // FriendList::UpdateStatuses
+    *ctx = saved;
+}
 
 // What this game's own status says to its friends; a status the friend's game can't act on yet
 // (worldwide: joining a friend there needs F3) shows as online there.
@@ -872,18 +1041,56 @@ void FriendPresence(CpuContext* ctx) {
         own.status = kFriendStatusOnline;
         if (state == kStateRoom && NetplayLobby::Active()) {
             const uint32_t roomType = Memory::Read32(controller + kControllerRoomType);
-            own.status = roomType >= 3 && roomType <= 4 ? kFriendStatusBattle : kFriendStatusWorldwide;
-            own.players = NetplayLobby::Current().totalPlayers;
+            const NetplayLobby::Group& group = NetplayLobby::Current();
+            if (roomType == kRoomTypeFriendHost || roomType == kRoomTypeFriendJoin) {
+                // In a friend room: friends join it by its id (OpenHost: whoever hosts it).
+                own.status = roomType == kRoomTypeFriendHost ? kFriendStatusRoomHost : kFriendStatusRoomMember;
+                own.groupId = group.id;
+            } else {
+                own.status = roomType >= 3 && roomType <= 4 ? kFriendStatusBattle : kFriendStatusWorldwide;
+            }
+            own.players = group.totalPlayers;
         }
-        for (uint32_t i = 0; i < kFriendCount; ++i)
-            if (pids[i]) own.friends.push_back(pids[i]);
+        static bool haveMii = false, triedMii = false;
+        static std::array<uint8_t, NetplayLobby::kMiiBytes> mii{};
+        if (!triedMii) {
+            triedMii = true;
+            haveMii = OwnMii(ctx, mii);
+            RT_LOGF("netplay", "wfc: %s\n", haveMii ? "the licence's Mii goes to friends through the lobby"
+                                                    : "the licence has no Mii for friends (none in the console's Mii database)");
+        }
+        own.hasMii = haveMii;
+        own.mii = mii;
+        const uint32_t list = SectionFriendList();
+        for (uint32_t i = 0; i < kFriendCount; ++i) {
+            if (!pids[i]) continue;
+            own.friends.push_back(pids[i]);
+            const bool pending = list && (Memory::Read16(list + i * kFriendListEntrySize + kFriendListEntryFriend + kFriendFlags) & 2);
+            own.needMii.push_back(pending);
+        }
         uint16_t port = 0;
         const std::string host = LobbyHost(port);
         NetplayLobby::SendPresence(host, port, own);
     }
     std::vector<NetplayLobby::FriendPresence> answer;
+    std::vector<std::pair<uint32_t, std::array<uint8_t, NetplayLobby::kMiiBytes>>> miis;
     bool taken = false;
-    if (!NetplayLobby::FriendsAnswer(answer, taken)) return;
+    const bool answered = NetplayLobby::FriendsAnswer(answer, taken, miis);
+    if (const uint32_t list = SectionFriendList()) {
+        for (const auto& [pid, mii] : miis) {
+            for (uint32_t i = 0; i < kFriendCount; ++i) {
+                if (pids[i] != pid) continue;
+                const uint32_t flags = list + i * kFriendListEntrySize + kFriendListEntryFriend + kFriendFlags;
+                if (!(Memory::Read16(flags) & 2)) break;  // it has its Mii already
+                ApplyFriendMii(ctx, list, i, mii);
+                RT_LOGF("netplay", "wfc: friend %u (profile %u): its Mii came through the lobby (flags now 0x%X)\n", i, pid,
+                        unsigned(Memory::Read16(flags)));
+                g_friendSavePending = true;
+                break;
+            }
+        }
+    }
+    if (!answered) return;
     if (taken != g_presenceTaken) {
         g_presenceTaken = taken;
         RT_LOGF("netplay", "wfc: %s\n", taken ? "the lobby says this friend code is another game's: friends see this game as offline"
@@ -944,6 +1151,21 @@ bool Netplay::WfcMenus() {
 
 void NetplayWfcShowCountDown(CpuContext* ctx);  // below, with the countdown page
 
+namespace NetplayWfcImpl {
+// The friend room page's own count of the room's players (Pages::FriendRoomManager, page 0x9C:
+// playerCount +0x2AE8, from the ROOM and USER packets), in the log when it changes.
+void FriendRoomLog() {
+    const uint32_t sectionMgr = Memory::Read32(kSectionMgr);
+    const uint32_t section = GuestRam(sectionMgr) ? Memory::Read32(sectionMgr) : 0;
+    const uint32_t manager = GuestRam(section) ? Memory::Read32(section + 0x8 + 0x9C * 4) : 0;
+    static uint32_t last = 0xFFFFFFFFu;
+    const uint32_t count = GuestRam(manager) ? Memory::Read32(manager + 0x2AE8) : 0xFFFFFFFFu;
+    if (count == last) return;
+    last = count;
+    if (count <= 100) RT_LOGF("netplay", "wfc: the friend room page counts %u player(s)\n", count);
+}
+}  // namespace NetplayWfcImpl
+
 void Netplay::WfcFrame(CpuContext* ctx) {
     using namespace NetplayWfcImpl;
     if (!WfcMenus()) return;
@@ -956,6 +1178,8 @@ void Netplay::WfcFrame(CpuContext* ctx) {
     ServeLobbyOnce();
     RoomPump(ctx);
     RaceRoomFrame(section);
+    TestRegisterFriend(ctx);
+    FriendRoomLog();
     OpenHostFriends();
     FriendPresence(ctx);
     SaveFriendData(ctx);
@@ -989,7 +1213,6 @@ extern "C" void Netplay_WfcMainLoop_80657504(CpuContext* ctx) {
     Memory::Write32(controller + kControllerBr, 5000);
     EnsureProfile(ctx);
     LogRoster();
-    TestRegisterFriend(ctx);
     Memory::Write32(controller + kControllerState, kStateIdle);
     RT_LOGF("netplay", "wfc: logged in (MKW100's own online, no Nintendo WFC)\n");
 }
@@ -1027,6 +1250,24 @@ extern "C" void Netplay_WfcServerProfileRequest_80672e14(CpuContext* ctx) {
     ctx->gpr[3] = 0;
 }
 REGISTER_NATIVE_WRAPPER_AS(0x80672E14, Netplay_WfcServerProfileRequest_80672e14, "Netplay_WfcServerProfileRequest_80672e14");
+
+// ServerMgr request 0x806742D4 (FriendReceiver::TryReceiveData): downloads a newly registered
+// friend's Mii and profile from Nintendo's servers (SAKE). With no such server it failed the same
+// way (connection state 7, the "disconnected" page, test f3-b). Skipped: the friend shows without a
+// Mii (a "?") until MKW100's lobby carries Miis.
+extern "C" void Netplay_WfcServerFriendRequest_806742d4(CpuContext* ctx) {
+    if (!Netplay::WfcMenus()) {
+        MKW_GUEST_NEXT(806742D4)(ctx);
+        return;
+    }
+    static bool logged = false;
+    if (!logged) {
+        logged = true;
+        RT_LOGF("netplay", "wfc: the friend data download from Nintendo's servers is skipped\n");
+    }
+    ctx->gpr[3] = 0;
+}
+REGISTER_NATIVE_WRAPPER_AS(0x806742D4, Netplay_WfcServerFriendRequest_806742d4, "Netplay_WfcServerFriendRequest_806742d4");
 
 // DWC_SendUnreliable(aid, buffer, size): the room's RACE packets go through the lobby.
 extern "C" void Netplay_WfcSendUnreliable_800e8654(CpuContext* ctx) {
