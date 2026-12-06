@@ -43,6 +43,11 @@ the transport, room setup and test harness built here.
   - `DriverMgr::IsPlayerComputer` (0x807BD5BC, true for a human despite its name) reports them as
     human. `Item::Player::Init` stores it as the item player's human flag (+0x19), which picks the
     human item odds in `ItemSlotData::DecideItem`. Before, remote humans rolled CPU items.
+  - Full kart and driver models (06.12.2026, `kart_lod.cpp`): past 12 racers CPU-type racers get the
+    low-detail models, whose driver ("model_cpu") has no animations. Remote humans had them too, so a
+    joiner saw no trick animation (nor leaning) on its own racer. Humans now keep the full models, and
+    netplay ignores the PC's "Low-detail CPU racers" setting: the models change the race, so every
+    client must pick the same racers.
   - `Kart::Link::IsCPU` reports them as not CPU for its Kart callers only (return address
     0x80570000-0x805A0000: Kart::Move 0x8057A8B4, where a CPU's boost speed factor jumps to its
     target and a human's ramps up; 0x8057B9BC, 0x80587D68, Kart::Status 0x805959D4, 0x80597A88).
@@ -347,6 +352,7 @@ refuses to start while a game is running.
 | 03.12.2026 | Your play-test (joiner-i), then view-f | sounds sometimes yours, sometimes the bot's: four more audio spots read the kart's local flag: Audio::CharacterActor::Link (the driver's voice), Audio::ObjectActor::Link (an object's sound tied to a local kart: item box hit, goal, Lakitu; called in the race), Audio::RaceMgr::Init and RaceRSARPlayer::LoadCharacterGroups (the local drivers' voice sets). One helper (NetplayOwnKartLocal) now swaps the local player numbers and the own and racer 0 kart flags during all five calls. view-f on the joiner: racer 1's kart and voice actors local, racer 0's not, init and voice sets swapped both karts; same race `e3cd9bc633793b17`. fix-room3-h, fix-cd-h `18cd88d952fb4da2`, fix-lobby-h `2652a4555bd5254b`: passed |
 | 03.12.2026 | Your play-test (joiner-j), then view-g | the other sounds right now; the item roulette still the bot's: Item::Player::Init caches its racer's local player number at +0x234, and only a local one (< 4) plays the item sounds (roulette spin and stop, item use). During Init only, the local player numbers of racer 0 and the own racer swap; the types do not (Init also caches whether the racer is a CPU, which the item code uses). view-g on the joiner: own item player local 0, racer 0's -1; same race `e3cd9bc633793b17`. fix-room3-i, fix-cd-i `18cd88d952fb4da2`, fix-lobby-i `2652a4555bd5254b`: passed |
 | 03.12.2026 | Your play-test (joiner-k) | item roulette sound is yours now; no other sound heard as the bot's. The joiner's view and sound are done |
+| 06.12.2026 | Your play-test (menu-1206-041747, Worldwide, 24 racers, you slot 1 of 3), then lod-24, lodreg-a, -room3, -cd, -lobby | no trick animation on your own racer (the trick itself counted): past 12 racers the CPU-type racers, so every human but slot 0, had the low-detail driver, which has no animations (`kart_lod.cpp`). Humans keep the full models now, and netplay ignores the PC's low-detail setting. lod-24 (2 clients, 24 racers): "racer 1 is a netplay human" on both, same race (`6de4448bc9160e7e`). At 8 racers nothing changes: a `e3cd9bc633793b17`, cd `18cd88d952fb4da2`, lobby `2652a4555bd5254b`, room3 same on all three |
 
 3-4 headless clients on one PC are slow (about 7 race frames/s here, 14.8 GB RAM and an integrated
 GPU: every client draws a 3-4 player split screen). `run-netplay.ps1 -Laps 1 -Render30 -FinishAt 4200`
