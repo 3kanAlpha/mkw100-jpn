@@ -25,6 +25,7 @@
 
 #include "netplay.h"
 #include "netplay_relay.h"
+#include "netplay_vr.h"
 #include "runtime_exit.h"
 #include "race_oracle.h"
 
@@ -137,7 +138,7 @@ std::string g_netplayName = "Player";                         // --netplay-name,
 std::optional<std::pair<uint32_t, uint32_t>> g_netplayRacer;  // --netplay-racer: this human's character, vehicle
 uint32_t g_netplayComplete = UINT32_MAX;  // every human's state is known up to this race frame
 std::array<bool, kNetplaySlots> g_netplayHuman{};    // slot is a human (own or a peer's)
-std::array<uint16_t, kNetplaySlots> g_netplayVr{};   // each human's VR for this race (the host's Start)
+std::array<uint32_t, kNetplaySlots> g_netplayVr{};   // each human's VR for this race (the host's Start)
 // A dropped human's first race frame with no input (UINT32_MAX: racing). Through a host the relay
 // drops a human whose input stopped while others waited (Kind::Drop), from the same frame on every
 // game; the local timeout (NetplayResolve) is the last resort, mostly for direct play.
@@ -1013,10 +1014,11 @@ void NetplayApplyStart(const uint8_t* data, size_t size) {
     }
     for (uint32_t slot = 0; slot < body.humans; ++slot) g_netplayHuman[slot] = true;
     // Each human's VR (Worldwide scores it): after the racers when the host's relay sent them.
-    const bool vrs = sizeof(body) + textLength + body.humans * 4u <= size;
+    // Protocol 6: u32 each (VR up to 1,000,000), little-endian.
+    const bool vrs = sizeof(body) + textLength + body.humans * 6u <= size;
     for (uint32_t slot = 0; slot < body.humans; ++slot) {
-        const uint8_t* vr = choices + body.humans * 2 + slot * 2;
-        g_netplayVr[slot] = vrs ? uint16_t(vr[0] | (vr[1] << 8)) : 0;
+        const uint8_t* vr = choices + body.humans * 2 + slot * 4;
+        g_netplayVr[slot] = vrs ? uint32_t(vr[0]) | (uint32_t(vr[1]) << 8) | (uint32_t(vr[2]) << 16) | (uint32_t(vr[3]) << 24) : 0;
     }
     g_netplayHumans = body.humans;
     if (!g_netplayDelayGiven) g_netplayDelay = std::min<uint32_t>(body.delay, kNetplayMaxDelay);
@@ -1052,32 +1054,45 @@ NetplayWire::Where NetplayWhere() {
 
 // The license's VR (RKSYS::LicenseMgr::GetVR: the current license's Rating at +0x9014, its points
 // at +0x9018; licenses at RKSYS::Mgr +0x38, 0x93F0 apart, the current one at +0x36), which the
-// Worldwide races score. The game saves it with the license.
+// Worldwide races score. VR past 9999 (netplay_vr.h): the full VR (up to 1,000,000) lives in
+// MKW100's own file next to the save, keyed by licence and profile id; the licence keeps min(VR, 9999)
+// for the stock pages and saves.
 constexpr uint32_t kNetplaySaveManager = 0x809BD748;  // RKSYS::Mgr*
 constexpr uint32_t kNetplayLicenses = 0x38, kNetplayLicenseSize = 0x93F0, kNetplayLicenseVr = 0x9018;
-constexpr uint16_t kNetplayStartVr = 5000, kNetplayMaxVr = 9999;
+constexpr uint32_t kNetplayLicenseUserData = 0x8FB8;  // DWC::AccUserData: size word 0x40, profile id at +0x1C
+
+int32_t NetplayLicenseIndex() {
+    const uint32_t save = Memory::Read32(kNetplaySaveManager);
+    if (!NetplayGuestRam(save)) return -1;
+    const int16_t license = int16_t(Memory::Read16(save + 0x36));
+    return license < 0 || license > 3 ? -1 : license;
+}
 
 uint32_t NetplayLicense() {
-    const uint32_t save = Memory::Read32(kNetplaySaveManager);
-    if (!NetplayGuestRam(save)) return 0;
-    const int16_t license = int16_t(Memory::Read16(save + 0x36));
-    if (license < 0 || license > 3) return 0;
-    return save + kNetplayLicenses + uint32_t(license) * kNetplayLicenseSize;
+    const int32_t license = NetplayLicenseIndex();
+    if (license < 0) return 0;
+    return Memory::Read32(kNetplaySaveManager) + kNetplayLicenses + uint32_t(license) * kNetplayLicenseSize;
+}
+
+uint32_t NetplayLicenseProfile(uint32_t license) {
+    const uint32_t user = license + kNetplayLicenseUserData;
+    return Memory::Read32(user) == 0x40 ? Memory::Read32(user + 0x1C) : 0;
 }
 
 // The license's VR as the menus last saw it (game thread): a command line's Join is built before the
 // game's memory exists (wfc14-vr: reading the save manager then crashed every command-line race).
-std::atomic<uint16_t> g_netplayOwnVr{0};
+std::atomic<uint32_t> g_netplayOwnVr{0};
 
 void NetplayReadOwnVr() {
     const uint32_t license = NetplayLicense();
-    const uint16_t vr = license ? Memory::Read16(license + kNetplayLicenseVr) : 0;
-    if (vr >= 1 && vr <= kNetplayMaxVr) g_netplayOwnVr = vr;
+    if (!license) return;
+    g_netplayOwnVr = NetplayVr::Load(uint32_t(NetplayLicenseIndex()), NetplayLicenseProfile(license),
+                                     Memory::Read16(license + kNetplayLicenseVr));
 }
 
-uint16_t NetplayOwnVr() {
-    const uint16_t vr = g_netplayOwnVr;
-    return vr >= 1 && vr <= kNetplayMaxVr ? vr : kNetplayStartVr;
+uint32_t NetplayOwnVr() {
+    const uint32_t vr = g_netplayOwnVr;
+    return vr >= NetplayVr::kMinVr && vr <= NetplayVr::kMaxVr ? vr : NetplayVr::kStartVr;
 }
 
 // The Join datagram: this game's exe and pack, name and racer. Sent again with the token (a member
@@ -1477,9 +1492,9 @@ void NetplayMenuFrame(CpuContext* ctx) {
     NetplayReadOwnVr();
     // A new VR after a Worldwide race: the relay takes the member's Join again once the room is open
     // (not during a race), so the next race's Start has it.
-    static uint16_t sentVr = 0;
+    static uint32_t sentVr = 0;
     if (g_room.open && g_room.welcomed && g_wfcRoom && g_room.roomRace != 0 && g_room.roomRace != g_room.playedRace) {
-        const uint16_t vr = NetplayOwnVr();
+        const uint32_t vr = NetplayOwnVr();
         if (sentVr == 0) sentVr = vr;
         if (vr != sentVr) {
             sentVr = vr;
@@ -2610,17 +2625,24 @@ uint32_t Netplay::RoomRace() {
     return g_netplayRace;
 }
 
-uint16_t Netplay::RacerVr(uint32_t racer) {
+uint32_t Netplay::RacerVr(uint32_t racer) {
     // Racer = slot for the humans (IsRemoteHuman); a Join without one (a test tool) and the CPUs: 5000.
-    const uint16_t vr = racer < g_netplayHumans && g_netplayHuman[racer] ? g_netplayVr[racer] : 0;
-    return vr >= 1 && vr <= kNetplayMaxVr ? vr : kNetplayStartVr;
+    const uint32_t vr = racer < g_netplayHumans && g_netplayHuman[racer] ? g_netplayVr[racer] : 0;
+    return vr >= NetplayVr::kMinVr && vr <= NetplayVr::kMaxVr ? vr : NetplayVr::kStartVr;
 }
 
-void Netplay::SetOwnVr(uint16_t vr) {
+void Netplay::SetOwnVr(uint32_t vr) {
     const uint32_t license = NetplayLicense();
     if (license == 0) return;
-    Memory::Write16(license + kNetplayLicenseVr, std::clamp<uint16_t>(vr, 1, kNetplayMaxVr));
-    g_netplayOwnVr = std::clamp<uint16_t>(vr, 1, kNetplayMaxVr);
+    vr = NetplayVr::Clamp(vr);
+    // The full VR into MKW100's file, the licence (stock pages, the save) at most 9999.
+    NetplayVr::Save(uint32_t(NetplayLicenseIndex()), NetplayLicenseProfile(license), vr);
+    Memory::Write16(license + kNetplayLicenseVr, NetplayVr::LicenceVr(vr));
+    g_netplayOwnVr = vr;
+}
+
+uint32_t Netplay::OwnVr() {
+    return NetplayOwnVr();
 }
 
 bool Netplay::AutoMenu() {

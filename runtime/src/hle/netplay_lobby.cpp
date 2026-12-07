@@ -9,7 +9,9 @@
 //   Packet  both ways        a room packet; aid = where it goes (to the lobby) or where it came from
 //   Leave   client -> lobby
 //   Suspend client -> lobby  flags 1: the group takes no new members (its vote started), 0: again
-//   Ping    client -> lobby  every second while in a group (a member quiet for kGone is dropped)
+//   Ping    client -> lobby  every second while in a group (a member quiet for kGone is dropped);
+//                            version 4: PingBody (the game's VR) from the game thread, none from its
+//                            keepalive thread
 //   Refuse  lobby -> client  (unused since version 3: games of another build or pack get groups of
 //                            their own)
 
@@ -43,7 +45,8 @@ using Clock = std::chrono::steady_clock;
 std::atomic<uint32_t> g_servedMembers{0};
 
 constexpr uint32_t kLobbyMagic = 0x4C574B4Du;  // "MKWL"
-constexpr uint8_t kLobbyVersion = 3;  // 2: views past 12 players, test tools; 3: the lobby runs the rooms
+constexpr uint8_t kLobbyVersion = 4;  // 2: views past 12 players, test tools; 3: the lobby runs the rooms;
+                                      // 4: each member's VR (up to 1,000,000) for the stock VR page
 constexpr auto kGone = std::chrono::seconds(10);
 constexpr auto kGroupEvery = std::chrono::seconds(1);
 constexpr auto kSearchEvery = std::chrono::milliseconds(500);
@@ -70,8 +73,14 @@ struct SearchBody {
     uint8_t pad[3] = {};
     char name[kLobbyNameBytes] = {};
     uint64_t pack = 0;  // hash of the pack's name (the relay's): groups hold one pack each
+    uint32_t vr = 0;    // version 4: the player's VR (0: none)
+    uint32_t reserved2 = 0;
 };
-static_assert(sizeof(SearchBody) == 40);
+static_assert(sizeof(SearchBody) == 48);
+
+struct PingBody {
+    uint32_t vr = 0;  // the player's VR now (it changes after each Worldwide race)
+};
 
 struct GroupBody {
     uint32_t id = 0;
@@ -83,8 +92,9 @@ struct GroupBody {
     uint16_t hostRoomPort = 0;  // the race room's UDP port (0: none yet)
     uint8_t totalPlayers = 0;  // the whole group, past the view
     uint8_t totalMembers = 0;
+    uint32_t vr[kMaxAids] = {};  // version 4: each aid's VR (0: none), for the stock VR page
 };
-static_assert(sizeof(GroupBody) == 28);
+static_assert(sizeof(GroupBody) == 76);
 
 template <class Body>
 std::vector<uint8_t> Datagram(LobbyKind kind, uint8_t aid, uint8_t flags, const Body* body, size_t bodySize = sizeof(Body)) {
@@ -124,6 +134,7 @@ struct Member {
     sockaddr_in address{};
     uint8_t players = 1;
     bool tool = false;
+    uint32_t vr = 0;  // the Search's, then each Ping's
     std::string name;
     Clock::time_point heard{};
     std::array<uint8_t, kMaxAids> view{};  // this member's aids: aid -> member index (kNoMember: free)
@@ -237,6 +248,13 @@ private:
             Join(from, search, tool);
             return;
         }
+        case LobbyKind::Ping:
+            if (known && bodySize >= int(sizeof(PingBody))) {
+                PingBody ping;
+                std::memcpy(&ping, body, sizeof(ping));
+                group->members[member]->vr = ping.vr;
+            }
+            return;
         case LobbyKind::Packet:
             if (known && !group->members[member]->tool) Forward(*group, member, header.aid, data, size);
             return;
@@ -353,6 +371,7 @@ private:
         member->address = from;
         member->players = uint8_t(players);
         member->tool = tool;
+        member->vr = search.vr;
         member->name.assign(search.name, strnlen(search.name, kLobbyNameBytes));
         member->heard = Clock::now();
         target->members[index] = std::move(member);
@@ -414,6 +433,7 @@ private:
                     if (m->view[a] == kNoMember) continue;
                     body.aids |= uint16_t(1u << a);
                     body.players[a] = group.members[m->view[a]]->players;
+                    body.vr[a] = group.members[m->view[a]]->vr;
                 }
             }
             const auto out = Datagram(LobbyKind::Group, kNoAid, group.suspended ? 1 : 0, &body);
@@ -542,7 +562,9 @@ void Search(const std::string& host, uint16_t port, Mode mode, uint8_t localPlay
     }
     if (g_client.socket == kNoSocket) g_client.socket = OpenUdp(INADDR_ANY, 0);
     if (g_client.socket == kNoSocket) return;
+    const uint32_t vr = g_client.search.vr;  // SetVr's
     g_client.search = SearchBody{};
+    g_client.search.vr = vr;
     g_client.search.build = build;
     g_client.search.mode = uint8_t(mode);
     g_client.search.players = localPlayers ? localPlayers : 1;
@@ -582,7 +604,9 @@ void Poll(std::vector<Packet>& received) {
     if (now - g_client.lastSent >= (inGroup ? std::chrono::duration_cast<Clock::duration>(kPingEvery) : kSearchEvery)) {
         g_client.lastSent = now;
         g_lastPing.store(now.time_since_epoch().count());
-        SendToLobby(inGroup ? Datagram<SearchBody>(LobbyKind::Ping, kNoAid, 0, nullptr)
+        PingBody ping;
+        ping.vr = g_client.search.vr;
+        SendToLobby(inGroup ? Datagram(LobbyKind::Ping, kNoAid, 0, &ping)
                             : Datagram(LobbyKind::Search, kNoAid, 0, &g_client.search));
         // The host's Suspend again: a lost one would leave the room open or closed for good.
         if (inGroup && g_client.toldSuspend && g_client.group.myAid == g_client.group.hostAid) {
@@ -603,6 +627,7 @@ void Poll(std::vector<Packet>& received) {
             next.hostAid = body.hostAid;
             next.aids = body.aids;
             std::memcpy(next.players, body.players, sizeof(next.players));
+            std::memcpy(next.vr, body.vr, sizeof(next.vr));
             if (body.hostAddress) {
                 in_addr address{};
                 address.s_addr = body.hostAddress;
@@ -634,6 +659,10 @@ void Poll(std::vector<Packet>& received) {
 }
 
 uint32_t ServedMembers() { return g_servedMembers.load(); }
+
+void SetVr(uint32_t vr) {
+    g_client.search.vr = vr;  // Search keeps it
+}
 
 bool Active() { return g_client.active; }
 const Group& Current() { return g_client.group; }

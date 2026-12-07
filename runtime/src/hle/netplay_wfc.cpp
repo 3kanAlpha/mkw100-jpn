@@ -338,6 +338,7 @@ void RoomPump(CpuContext* ctx) {
         uint16_t port = 0;
         const std::string host = LobbyHost(port);
         const uint8_t localPlayers = Memory::Read8(CurrentSub(controller) + kSubLocalPlayers);
+        NetplayLobby::SetVr(Netplay::OwnVr());
         NetplayLobby::Search(host, port, NetplayLobby::Mode(roomType),  // VS and battle groups apart
                              localPlayers, Netplay::BuildHash(), Netplay::PackHash(), Netplay::PlayerName());
         g_lastAids = 0;
@@ -383,6 +384,7 @@ void RoomPump(CpuContext* ctx) {
     }
     static std::vector<NetplayLobby::Packet> received;
     received.clear();
+    NetplayLobby::SetVr(Netplay::OwnVr());  // after a Worldwide race too: the others' VR page shows it
     NetplayLobby::Poll(received);
     const NetplayLobby::Group& group = NetplayLobby::Current();
     if (group.id != g_lastGroup || group.aids != g_lastAids) {
@@ -1056,3 +1058,73 @@ extern "C" void Netplay_WfcSetModeTypes_80651854(CpuContext* ctx) {
     MKW_GUEST_NEXT(80651854)(ctx);
 }
 REGISTER_NATIVE_WRAPPER_AS(0x80651854, Netplay_WfcSetModeTypes_80651854, "Netplay_WfcSetModeTypes_80651854");
+
+// ---- VR past 9999 on the stock pages (netplay_vr.h) ----
+//
+// The stock pages read the u16 VR (the licence's, the USER packet's), which holds at most 9999 now.
+// Where a page shows a VR, the full one replaces the number after the stock fill: the VR page
+// (page 0x91, before the vote: its own, and each other game's as that game told the lobby) and the
+// licence's WFC records. The text boxes hold 11 characters (Race.szs / the menu layouts), so
+// 1,000,000 fits.
+namespace {
+constexpr uint32_t kPageSelectStageMgr = 0x90;  // SELECTStageMgr: PlayerInfo infos[] at +0x1F4 (0xC each)
+constexpr uint32_t kStageMgrInfos = 0x1F4;      // PlayerInfo: aid +0, hudSlotId +1, vr +8 (0xFFFF: none)
+constexpr uint32_t kVrPageControls = 0x7B8, kVrPageControlSize = 0x174;  // Pages::VR: vrControls[12]
+constexpr uint32_t kPanePoint = 0x8089991C, kPanePointShadow = 0x80899924;  // "point_2", "point_sha_2"
+constexpr uint32_t kVrNumberMessage = 5105;     // the VR page's number message (FillVRControl)
+constexpr uint32_t kPaneScore = 0x808AF418;     // "score" (WFC records)
+constexpr uint32_t kRecordsVrMessage = 0x2052;  // WFC records row 0: VR
+
+// LayoutUIControl::SetTextBoxMessage(control, pane, bmg, info) with intToPass[0] = value; the
+// Text::Info sits below the caller's stack (the message holder copies it).
+void SetNumber(CpuContext* ctx, uint32_t control, uint32_t pane, uint32_t bmg, uint32_t value) {
+    const CpuContext saved = *ctx;
+    const uint32_t info = (saved.gpr[1] - 0x200) & ~0xFu;
+    for (uint32_t i = 0; i < 0xC4; i += 4) Memory::Write32(info + i, 0);
+    Memory::Write32(info, value);
+    ctx->gpr[1] = info - 0x80;
+    ctx->gpr[3] = control; ctx->gpr[4] = pane; ctx->gpr[5] = bmg; ctx->gpr[6] = info;
+    InvokeIndirectCpu(MKW_GADDR(8063DCBC), ctx);
+    *ctx = saved;
+}
+}  // namespace
+
+// Pages::VR::FillVRControl(page, index, playerId, team, type, isLocal): type 1 shows the VR.
+extern "C" void Netplay_FillVrControl_8064ab08(CpuContext* ctx) {
+    const uint32_t page = ctx->gpr[3], index = ctx->gpr[4], player = ctx->gpr[5];
+    const uint32_t type = ctx->gpr[7] & 0xFF;
+    const bool local = (ctx->gpr[8] & 0xFF) != 0;
+    MKW_GUEST_NEXT(8064AB08)(ctx);
+    if (!Netplay::WfcMenus() || type != 1 || index >= 12 || player >= 12) return;
+    const uint32_t mgr = PageOf(CurrentSection(), kPageSelectStageMgr);
+    if (!mgr) return;
+    const uint32_t info = mgr + kStageMgrInfos + player * 0xC;
+    if (Memory::Read16(info + 8) == 0xFFFF) return;  // the stock "---"
+    const uint8_t aid = Memory::Read8(info), slot = Memory::Read8(info + 1);
+    uint32_t vr = 0;
+    if (local) vr = Netplay::OwnVr();
+    else if (slot == 0 && aid < NetplayLobby::kMaxAids) vr = NetplayLobby::Current().vr[aid];
+    if (vr == 0) return;  // keep the stock number (a game of an older lobby, a second local player)
+    const uint32_t control = page + kVrPageControls + index * kVrPageControlSize;
+    SetNumber(ctx, control, kPanePoint, kVrNumberMessage, vr);
+    SetNumber(ctx, control, kPanePointShadow, kVrNumberMessage, vr);
+    static uint32_t logged = 0;
+    if (logged < 24) {
+        ++logged;
+        RT_LOGF("netplay", "vr page: row %u (player %u, aid %u%s) shows VR %u\n", index, player, unsigned(aid),
+                local ? ", this game" : "", vr);
+    }
+}
+REGISTER_NATIVE_WRAPPER_AS(0x8064AB08, Netplay_FillVrControl_8064ab08, "Netplay_FillVrControl_8064ab08");
+
+// The licence's WFC records (page, row, control): row 0 is the VR.
+extern "C" void Netplay_FillWfcRecords_8085fc0c(CpuContext* ctx) {
+    const uint32_t row = ctx->gpr[4], control = ctx->gpr[5];
+    MKW_GUEST_NEXT(8085FC0C)(ctx);
+    if (row != 0 || !control) return;
+    const uint32_t vr = Netplay::OwnVr();
+    if (vr <= 9999) return;  // the licence's own number is right
+    SetNumber(ctx, control, kPaneScore, kRecordsVrMessage, vr);
+    RT_LOGF("netplay", "vr: WFC records show VR %u\n", vr);
+}
+REGISTER_NATIVE_WRAPPER_AS(0x8085FC0C, Netplay_FillWfcRecords_8085fc0c, "Netplay_FillWfcRecords_8085fc0c");

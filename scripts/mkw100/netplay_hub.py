@@ -24,7 +24,7 @@ import struct
 import time
 
 MAGIC = 0x504E4B4D
-VERSION = 5
+VERSION = 6
 # magic, version, kind, slot, count, newest race frame, ack, token, race number (netplay_protocol.h Header)
 HEADER = struct.Struct("<IBBBBIIIB3x")
 RECORD = struct.Struct("<BBHI")  # slot, count, reserved, newest
@@ -35,9 +35,9 @@ PING, START, START_ACK = 10, 12, 13
 WHERE_ROOM = 2
 ANY_SLOT = 0xFF
 # The online lobby (netplay_lobby.cpp): LobbyHeader, SearchBody, GroupBody.
-LOBBY_MAGIC, LOBBY_VERSION = 0x4C574B4D, 3
+LOBBY_MAGIC, LOBBY_VERSION = 0x4C574B4D, 4
 LOBBY_HEADER = struct.Struct("<IBBBB")            # magic, version, kind, aid, flags
-LOBBY_SEARCH = struct.Struct("<QBBHB3x16sQ")      # build, mode, players, reserved, flags, name, pack
+LOBBY_SEARCH = struct.Struct("<QBBHB3x16sQII")    # build, mode, players, reserved, flags, name, pack, VR, reserved
 LOBBY_GROUP = struct.Struct("<IBBH12sIHBB")       # id, my aid, host aid, aids, players, room address (0: the lobby's), room port, totals
 L_SEARCH, L_GROUP, L_PING = 1, 2, 6
 SEARCH_TOOL = 1
@@ -106,7 +106,7 @@ def main() -> int:
             if lobby_group:
                 lobby_sock.sendto(LOBBY_HEADER.pack(LOBBY_MAGIC, LOBBY_VERSION, L_PING, 0xFF, 0), lobby_addr)
             else:
-                search = LOBBY_SEARCH.pack(0, 1, args.players, 0, SEARCH_TOOL, b"fake players", 0)
+                search = LOBBY_SEARCH.pack(0, 1, args.players, 0, SEARCH_TOOL, b"fake players", 0, 0, 0)
                 lobby_sock.sendto(LOBBY_HEADER.pack(LOBBY_MAGIC, LOBBY_VERSION, L_SEARCH, 0xFF, 0) + search, lobby_addr)
         while True:
             try:
@@ -160,8 +160,9 @@ def main() -> int:
     race = 0  # through a host: the race number its Start gives
     if args.join:
         # Join for every fake slot at once; build 0 marks a test tool (no exe or pack check). JoinBody:
-        # build, pack, name, character, vehicle, reserved.
-        body = struct.pack("<QQ16sBBH", 0, 0, b"fake human", NO_CHOICE, NO_CHOICE, 0)
+        # build, pack, name, character, vehicle, reserved, VR (0: none; the relay gives a several-slot
+        # Join none anyway, so the fakes count as 5000).
+        body = struct.pack("<QQ16sBBHI", 0, 0, b"fake human", NO_CHOICE, NO_CHOICE, 0, 0)
         join = HEADER.pack(MAGIC, VERSION, JOIN, ANY_SLOT if args.lobby else first, len(slots), 0, NO_FRAME, 0, 0) + body
         deadline = time.monotonic() + 120.0
         while not token:

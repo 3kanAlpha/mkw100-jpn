@@ -37,7 +37,7 @@ constexpr Socket kNoSocket = -1;
 #endif
 
 constexpr uint32_t kMagic = 0x504E4B4Du;  // "MKNP"
-constexpr uint8_t kVersion = 5;
+constexpr uint8_t kVersion = 6;  // 6: VR as u32 (up to 1,000,000) in Join and Start
 constexpr uint32_t kStateBytes = 0x14;    // Input::State without its vtable
 constexpr uint32_t kSlots = 255;
 constexpr uint32_t kNoFrame = UINT32_MAX;
@@ -101,8 +101,10 @@ struct JoinBody {
     char name[kNameBytes];  // shown in the room, NUL-terminated
     uint8_t character;      // the player's racer (game ids), kNoChoice for the host's roster
     uint8_t vehicle;
-    uint16_t vr;  // the player's VR (its license's), 0: none (5000 is used)
+    uint16_t reserved;
+    uint32_t vr;  // the player's VR (1..1,000,000, netplay_vr.h), 0: none (5000 is used)
 };
+static_assert(sizeof(JoinBody) == 40);
 struct WelcomeBody {
     uint16_t capacity;  // the most humans the host takes (0: up to 255)
     uint8_t delay;      // the host's input delay
@@ -121,8 +123,8 @@ struct RoomEntry {
 };
 static_assert(sizeof(RoomEntry) == 20);
 // Start: StartBody, then textLength bytes of text (the race: one boot-race argument per line, then
-// "local_vs:KEY=VALUE" lines), then humans pairs of (character, vehicle), then humans VRs (u16, the
-// Join's, little-endian).
+// "local_vs:KEY=VALUE" lines), then humans pairs of (character, vehicle), then humans VRs (u32, the
+// Join's, little-endian; u16 up to protocol 5).
 constexpr size_t kStartTextMax = 640;
 struct StartBody {
     uint16_t humans;  // slots 0..humans-1
