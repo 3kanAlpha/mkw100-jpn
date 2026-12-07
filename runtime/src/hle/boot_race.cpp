@@ -532,6 +532,22 @@ bool StartMenuRace(CpuContext* ctx) {
     if (!g_course || sectionMgr == 0) return false;
     SetUpMenuScenario(*g_course);
     SetUpSeriesRace(ctx);
+    // A friend room's battle: its rounds are the room's GP, not the menus' battle set, which ends once
+    // a team's wins (menu global context, SectionMgr +0x98: +0x68 red, +0x6C blue) reach +0x64
+    // (f7-balloon2: 2, so round 2's results left for section 0x38). The wins asked for are the GP's
+    // rounds, so no set ends before the GP does; a new GP starts with none.
+    if (g_battle && g_seriesRace >= 0 && Netplay::WfcRoom()) {
+        const uint32_t global = Memory::Read32(sectionMgr + 0x98);
+        if (global != 0) {
+            Memory::Write32(global + 0x64, Netplay::kWfcGpRaces);
+            if (g_seriesRace == 0) {
+                Memory::Write32(global + 0x68, 0);
+                Memory::Write32(global + 0x6C, 0);
+            }
+            RT_LOGF("boot-race", "netplay battle: round %d of %u (team wins red %u, blue %u)\n", g_seriesRace + 1,
+                    Netplay::kWfcGpRaces, Memory::Read32(global + 0x68), Memory::Read32(global + 0x6C));
+        }
+    }
     const uint32_t section = RaceSection();
     const CpuContext saved = *ctx;
     BindMenuRacePad(ctx, "race start");

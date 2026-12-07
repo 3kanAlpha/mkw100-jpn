@@ -389,6 +389,7 @@ refuses to start while a game is running.
 | 07.12.2026 | F4 friend room races: f4-a, f4-b (host Racers 16), f4-c (Racers 24, 11 hub fakes), f4-ww, f1-f4, rec-f4-a, rec-f4b-room3 | the host's Start (VS) takes the room through the friend vote (section 0x60) into the lockstep race with the host's racer count; f4-a found the vote leaving for the stock friend race (section 0x70), which `netplay.cpp` now holds as it holds Worldwide's. f4-b: 2 races of 16 racers, the races agree at every check; f4-c: 13 humans (the joiner at slot 12), 24 racers, 2 races, agree. f4-ww: Worldwide 2 races of 24 racers, agree. f1-f4: code and friend kept; a `e3cd9bc633793b17` unchanged; room3 the same 2 races on all 3 games (rec-f4-room3 lost a game to the webgpu_dawn startup crash, not ours; rerun rec-f4b-room3 passed) |
 | 07.12.2026 | F5 friend room GPs: f5-a, f5-b (13 humans, 24 racers), f5-c, f5-d, f5-e (late joiner during race 2), f5-ww, f1/a/room3 regressions | a friend room races GPs of 4 races with points adding up, then the room page, whose Start begins the next GP. The Start carries the race's GP index and the points so far (relay changed: the server needs rebuilding). f5-a found the room page's second Start leaving the room (the open room ignored the close); f5-b found a late joiner crashing on a direct section change to the vote (now its page gets the host's ROOM start); f5-c found a newcomer taking a CPU's points (now newcomers start with 0, f5-e). Worldwide unchanged (f5-ww); a `e3cd9bc633793b17` unchanged; room3 the same 2 races on all 3 games |
 | 07.12.2026 | A human leaving mid-GP: f6-a, f6-b, f6-c (3 games, slot 1 leaves after race 1), f6-late, f6-ww, f1/a/room3 regressions | the human after a leaver took the leaver's points (the slots close up at each Start). The relay now moves the points to this race's slots: everyone keeps their own, a leaver's racer goes on as a CPU with its points, a newcomer starts with none (F5's newcomer step moved from the host's game into the relay). Relay changed again: the server needs rebuilding. a `e3cd9bc633793b17` unchanged; room3 the same 2 races on all 3 games |
+| 07.12.2026 | Friend battles: f7-balloon, -balloon2, -balloon3 (a whole GP), f7-coin, f7-vs, f1/a/room3 regressions | Balloon and Coin from the friend room's Start go through their own votes (0x62, 0x63) into the lockstep race as battles, GPs of 4 rounds, then the room page. f7-balloon found a battle's results "next" (0x4C) taken for Quit; f7-balloon2 found the menus' battle set ending after 2 team wins (0x38): it asks for 4 now. Coin: one round's totals differed on the joiner's results page (after the battle; the next round uses the host's). No relay change. a `e3cd9bc633793b17` unchanged; room3 the same 2 races on all 3 games |
 
 3-4 headless clients on one PC are slow (about 7 race frames/s here, 14.8 GB RAM and an integrated
 GPU: every client draws a 3-4 player split screen). `run-netplay.ps1 -Laps 1 -Render30 -FinishAt 4200`
@@ -786,7 +787,7 @@ Steps, each with a headless test and a play-test:
        `f3.ps1 -LateJoin` starts a third game during GP race 2. Regressions on the same build:
        f1 code and friend kept, a `e3cd9bc633793b17`, room3 the same 2 races on all 3 games,
        f5-ww Worldwide 2 races of 24, agree.
-     - **Not yet:** a GP awards page (the race 4 totals page is the standings), friend battles.
+     - **Not yet:** a GP awards page (the race 4 totals page is the standings). Friend battles: below.
    - **A human leaving mid-GP (07.12.2026, `netplay_relay.cpp`):** at each Start the slots close up
      (whoever left made a gap), so the host's series, in the last race's slots, no longer matched:
      the human after a leaver took the leaver's points (and a newcomer a CPU's, which F5 fixed in the
@@ -808,6 +809,32 @@ Steps, each with a headless test and a play-test:
        joiner, now through the relay): "1 newcomer(s) start with none", race 3 racer 2 = 0.
        f6-ww: Worldwide 2 races, agree. f1 code and friend kept; a `e3cd9bc633793b17`; room3 the
        same 2 races on all 3 games.
+   - **Friend battles (07.12.2026, `netplay_wfc.cpp`, `netplay.cpp`, `boot_race.cpp`):** the host's
+     Start, then Balloon or Coin, takes the room through that mode's vote and into the room's lockstep
+     race as a battle on the voted arena (red and blue teams, as every MKW100 battle), in GPs of 4
+     rounds whose points add up, then the room page, as VS.
+     - **Sections:** the stock friend room has a vote section and a race section per mode: 0x60 +
+       mode and 0x70 + mode (0 VS, 1 team VS, 2 balloon, 3 coin; f7-balloon: 0x62). The room's mode
+       (`Netplay::SetWfcFriendMode`) is the vote section each game reaches, and from the Start's own
+       race settings (`--race-battle[=coin]`) for a newcomer, which never saw the Start button (its
+       page gets the Start packet with the mode it knows, VS the first time; the race itself is the
+       host's). The host's `WfcRoomStart` gets the battle type (`PanelRace::battle`).
+     - **Results:** a battle's results page leaves for section 0x4C (VS's: 0x4B), which the room took
+       for Quit and left (f7-balloon). The menus' battle set ends once a team's wins (menu global
+       context +0x68 red, +0x6C blue) reach +0x64, then the results leave for 0x38 (f7-balloon2: 2
+       wins, round 2); a friend room battle now asks for 4 wins (the GP's rounds) and a new GP starts
+       with none, so no set ends before the GP; 0x38 after round 4 counts as the GP's end.
+     - **Tests:** f7-balloon3 (2 games, 12 racers): a whole balloon GP (arenas 0x23, 0x26, 0x26,
+       0x20; team wins red 1 blue 2 by round 4), the same totals on both games, the room page, the
+       next GP from round 1; 46 checks agree. f7-coin: 2 coin battles agree; after round 1 racer 2's
+       total was 13 on the host, 10 on the joiner: the battle ends on the same frame on both
+       ("every racer but one finished", frame 11031), so the difference comes after it, on the results
+       pages; from round 2 every game races with the host's points (both 13), so only a last round's
+       own totals page can show other numbers. f7-vs: VS friend GP unchanged. f1 code and friend
+       kept (the first try crashed at startup in func_800060A4, before any online code; rerun
+       passed); a `e3cd9bc633793b17`; room3 the same 2 races on all 3 games.
+     - **Not yet:** team VS (0x61/0x71, still the stock one), a coin battle's last totals page from
+       the host's numbers.
 
 Play-tested (04.12.2026, ww-play-a, `play-netplay-menu.ps1 -Windows 1 -Bot worldwide`): the bot
 joined the user's Worldwide room and both voted. In the stock race section 0x68 MKW100's racer count
