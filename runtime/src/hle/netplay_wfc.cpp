@@ -16,6 +16,7 @@
 #include "netplay_lobby.h"
 #include "local_vs.h"
 #include "netplay_protocol.h"
+#include "hle/custom_messages.h"
 
 #include "abi_bridge.h"
 #include "guest_function_imports.h"
@@ -23,6 +24,7 @@
 #include "runtime_log.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -217,6 +219,7 @@ constexpr uint32_t kRoomHandler = 0x809C20E0;
 constexpr uint32_t kRoomRecvPackets = 0x38;     // ROOMHandler: the packet received from each aid (u32)
 constexpr uint32_t kManagerSequence = 0x2AF8, kManagerOwnPacket = 0x2C60, kManagerOwnAid = 0x2C64;
 uint32_t CurrentSub(uint32_t controller);
+bool RoomRacersTestDone();
 bool FriendRoomStart(CpuContext* ctx, uint32_t mode) {
     const uint32_t sectionMgr = Memory::Read32(kSectionMgr);
     const uint32_t section = GuestRam(sectionMgr) ? Memory::Read32(sectionMgr) : 0;
@@ -280,7 +283,7 @@ void TestPressFriends(CpuContext* ctx, uint32_t page, uint32_t id, bool host) {
         static const char* modeText = std::getenv("MKW100_NETPLAY_WFC_TEST_START_MODE");
         const uint32_t mode = modeText && modeText[0] ? uint32_t(std::atoi(modeText)) & 3 : kFriendModeVs;
         static const char* const kModeNames[] = {"VS", "team VS", "balloon battle", "coin battle"};
-        if (group.totalPlayers >= want && FriendRoomStart(ctx, mode)) {
+        if (group.totalPlayers >= want && RoomRacersTestDone() && FriendRoomStart(ctx, mode)) {
             pressedStart = true;
             RT_LOGF("netplay", "wfc test: Start, %s is chosen (%u players)\n", kModeNames[mode], unsigned(group.totalPlayers));
         }
@@ -711,6 +714,115 @@ void RaceRoomFrame(CpuContext* ctx, uint32_t section) {
             battle == 2 ? "coin battle" : battle ? "balloon battle" : teams ? "team VS race" : "race", racers,
             friendRoom ? (", GP race " + std::to_string(series + 1) + " of " + std::to_string(Netplay::kWfcGpRaces)).c_str() : "");
     Netplay::WfcRoomStart(uint32_t(course), racers, series, battle, teams);
+}
+
+// ---- The friend room host's racer count, on the room page ----
+// Pages::FriendRoom (page 0x9D) has a help bar at the bottom, a CtrlMenuInstructionText at +0xC40,
+// which the page fills as its buttons are selected (OnActivate, OnButtonSelect 0x805D92A0: BMG 4370,
+// 4372, 4374, ...; CtrlMenuInstructionText::SetMessage 0x807E9A38). For the friend room's host it
+// shows the racer count instead ("Racers: 24 (Left / Right)"), and Left/Right changes it (held, it
+// repeats), from the room's players (at least 2) to 100: LocalVs::SetDesiredCount, the setting the
+// VS rules page's Racers row and F10 > Local VS edit too, which the host's Start takes
+// (FriendRoomRacers).
+constexpr uint32_t kFriendRoomHelp = 0xC40;
+constexpr uint32_t kRacersLabelSlot = 31;     // CustomMessages::LabelBmg
+constexpr uint32_t kRacersLabelFont = 4372;   // the Start button's help: a message the help bar reads
+uint32_t g_roomHelpShown = 0;  // the racer count the host's help bar shows (0: the stock text). Game thread.
+uint32_t g_roomHeld = 0;       // frames Left/Right has been held
+int g_roomDirectionBefore = 0;
+std::atomic<int> g_padDirection{0};  // the D-pad's Left (-1) or Right (1) at the last pad read (Netplay::NoteMenuDpad)
+// Test (MKW100_NETPLAY_WFC_TEST_RACERS=N, N presses of Right, -N of Left, before the test's Start).
+int g_testRacersPresses = 0;
+bool g_testRacersRead = false;
+int g_testPadDirection = 0;    // pad 0 holds Right (1) or Left (-1) this frame
+uint32_t g_testPadFrames = 0;
+
+bool FriendRoomHost() {
+    const uint32_t controller = Controller();
+    const uint32_t roomType = controller ? Memory::Read32(controller + kControllerRoomType) : 0;
+    if (roomType != kRoomTypeFriendHost && roomType != kRoomTypeFriendJoin) return false;
+    const NetplayLobby::Group& group = NetplayLobby::Current();
+    return NetplayLobby::Active() && group.id != 0 && group.myAid == group.hostAid;
+}
+
+uint32_t RoomRacers() {
+    return FriendRoomRacers(NetplayLobby::Current().totalPlayers);
+}
+
+uint32_t RoomRacersLabel(uint32_t racers) {
+    return CustomMessages::LabelBmg(kRacersLabelSlot, "Racers: " + std::to_string(racers) + "  (Left / Right)", kRacersLabelFont);
+}
+
+// The room page of the current section (pages are made with their section), or 0.
+uint32_t FriendRoomPage() {
+    const uint32_t sectionMgr = Memory::Read32(kSectionMgr);
+    const uint32_t section = GuestRam(sectionMgr) ? Memory::Read32(sectionMgr) : 0;
+    const uint32_t page = GuestRam(section) ? Memory::Read32(section + 0x8 + kPageFriendRoom * 4) : 0;
+    return GuestRam(page) ? page : 0;
+}
+
+bool RoomRacersTestDone() {
+    if (!g_testRacersRead) {
+        g_testRacersRead = true;
+        const char* text = std::getenv("MKW100_NETPLAY_WFC_TEST_RACERS");
+        g_testRacersPresses = text ? std::atoi(text) : 0;
+    }
+    return g_testRacersPresses == 0 && g_testPadDirection == 0;
+}
+
+// The host's room page, every frame: Left/Right, and the help bar when the count changed.
+void RoomRacersFrame(CpuContext* ctx, uint32_t page) {
+    if (!FriendRoomHost()) {
+        g_roomHeld = 0;
+        return;
+    }
+    const CpuContext saved = *ctx;
+    // The test presses like a player: 8 frames down, 8 up.
+    RoomRacersTestDone();
+    if (g_testRacersPresses != 0 || g_testPadDirection != 0) {
+        if (++g_testPadFrames >= 8) {
+            g_testPadFrames = 0;
+            if (g_testPadDirection != 0) {
+                g_testPadDirection = 0;
+            } else {
+                g_testPadDirection = g_testRacersPresses > 0 ? 1 : -1;
+                g_testRacersPresses -= g_testPadDirection;
+            }
+        }
+    }
+    // The pad as the menus get it (pad.cpp: every GameCube port after the bindings, so a PC
+    // controller too): the section's controller holder for player 0 is not set up in the online
+    // pages (GetControllerHolder(0) gives 0, and the input manager's first holder showed no actions
+    // for a held Right: f9-c, f9-f), so the room page reads the D-pad itself.
+    int step = 0;
+    {
+        const int direction = g_padDirection.load();
+        const bool held = direction != 0;
+        g_roomHeld = held ? g_roomHeld + 1 : 0;
+        const bool pressed = held && direction != g_roomDirectionBefore;
+        g_roomDirectionBefore = direction;
+        if (pressed || (g_roomHeld > 18 && g_roomHeld % 3 == 0)) step = direction;
+    }
+    uint32_t racers = RoomRacers();
+    if (step != 0) {
+        const uint32_t players = NetplayLobby::Current().totalPlayers;
+        const int lowest = int(std::max<uint32_t>(players, 2));
+        const int highest = std::min<int>(int(NetplayLobby::kMaxFriendPlayers), LocalVs::MaxRacers());
+        const int next = std::clamp(int(racers) + step, lowest, std::max(lowest, highest));
+        if (next != int(racers)) {
+            LocalVs::SetDesiredCount(next);
+            racers = RoomRacers();
+            RT_LOGF("netplay", "wfc: the friend room's racers: %u (the host's %s)\n", racers, step > 0 ? "Right" : "Left");
+        }
+    }
+    if (racers != g_roomHelpShown) {
+        // Through the hook below, which puts the count in.
+        ctx->gpr[3] = page + kFriendRoomHelp;
+        ctx->gpr[4] = kRacersLabelFont;
+        ctx->gpr[5] = 0;
+        InvokeIndirectCpu(0x807E9A38, ctx);
+        *ctx = saved;
+    }
 }
 
 // ---- Friends (docs/mkw100/netplay.md, step 5, F1: codes and registering) ----
@@ -1256,6 +1368,48 @@ bool Netplay::WfcMenus() {
     static const bool on = NetplayWfcImpl::Flag("MKW100_NETPLAY_WFC");
     return on;
 }
+
+int Netplay::WfcTestPadDirection() {
+    return NetplayWfcImpl::g_testPadDirection;
+}
+
+void Netplay::NoteMenuDpad(bool left, bool right) {
+    NetplayWfcImpl::g_padDirection.store(right && !left ? 1 : left && !right ? -1 : 0);
+}
+
+// Pages::FriendRoom::AfterControlUpdate: the host's racer count (NetplayWfcImpl::RoomRacersFrame).
+extern "C" void NetplayWfc_FriendRoomAfterControlUpdate_805d8508(CpuContext* ctx) {
+    const uint32_t page = ctx->gpr[3];
+    MKW_GUEST_NEXT(805D8508)(ctx);
+    if (!Netplay::WfcMenus()) return;
+    NetplayWfcImpl::RoomRacersFrame(ctx, page);
+}
+REGISTER_NATIVE_WRAPPER_AS(0x805D8508, NetplayWfc_FriendRoomAfterControlUpdate_805d8508, "NetplayWfc_FriendRoomAfterControlUpdate_805d8508");
+
+// CtrlMenuInstructionText::SetMessage(control, bmg, info): the friend room host's room page help bar
+// shows the racer count, whatever its buttons ask for.
+extern "C" void NetplayWfc_InstructionSetMessage_807e9a38(CpuContext* ctx) {
+    using namespace NetplayWfcImpl;
+    if (Netplay::WfcMenus()) {
+        const uint32_t page = FriendRoomPage();
+        if (page != 0 && ctx->gpr[3] == page + kFriendRoomHelp) {
+            if (FriendRoomHost()) {
+                const uint32_t racers = RoomRacers();
+                if (racers != g_roomHelpShown) {
+                    RT_LOGF("netplay", "wfc: the room page's help bar shows the racers: %u (asked for BMG %u)\n", racers,
+                            unsigned(ctx->gpr[4]));
+                }
+                g_roomHelpShown = racers;
+                ctx->gpr[4] = RoomRacersLabel(g_roomHelpShown);
+                ctx->gpr[5] = 0;
+            } else {
+                g_roomHelpShown = 0;
+            }
+        }
+    }
+    MKW_GUEST_NEXT(807E9A38)(ctx);
+}
+REGISTER_NATIVE_WRAPPER_AS(0x807E9A38, NetplayWfc_InstructionSetMessage_807e9a38, "NetplayWfc_InstructionSetMessage_807e9a38");
 
 void NetplayWfcShowCountDown(CpuContext* ctx);  // below, with the countdown page
 

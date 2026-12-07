@@ -391,6 +391,7 @@ refuses to start while a game is running.
 | 07.12.2026 | A human leaving mid-GP: f6-a, f6-b, f6-c (3 games, slot 1 leaves after race 1), f6-late, f6-ww, f1/a/room3 regressions | the human after a leaver took the leaver's points (the slots close up at each Start). The relay now moves the points to this race's slots: everyone keeps their own, a leaver's racer goes on as a CPU with its points, a newcomer starts with none (F5's newcomer step moved from the host's game into the relay). Relay changed again: the server needs rebuilding. a `e3cd9bc633793b17` unchanged; room3 the same 2 races on all 3 games |
 | 07.12.2026 | Friend battles: f7-balloon, -balloon2, -balloon3 (a whole GP), f7-coin, f7-vs, f1/a/room3 regressions | Balloon and Coin from the friend room's Start go through their own votes (0x62, 0x63) into the lockstep race as battles, GPs of 4 rounds, then the room page. f7-balloon found a battle's results "next" (0x4C) taken for Quit; f7-balloon2 found the menus' battle set ending after 2 team wins (0x38): it asks for 4 now. Coin: one round's totals differed on the joiner's results page (after the battle; the next round uses the host's). No relay change. a `e3cd9bc633793b17` unchanged; room3 the same 2 races on all 3 games |
 | 07.12.2026 | Friend team VS: f8-team, f8-team3 (a whole GP), f1/a/room3 regressions | Team VS from the friend room's Start goes through its vote (0x61) into the lockstep race in the game's team mode (section 0x24), GPs of 4, then the room page; same totals on both games, agree. No relay change. a `e3cd9bc633793b17` unchanged; room3 the same 2 races on all 3 games |
+| 07.12.2026 | Friend room racer count: f9-a..f (input), f9-g, f1/a/room3 regressions | The host's room page help bar shows "Racers: N (Left / Right)"; D-pad Left/Right (read from the GameCube pad state in `pad.cpp`: the online pages' controller holder 0 is not set up) changes it from the players (min 2) to 100. f9-g: 12 → 16 with 4 Right presses, raced 16 on both games, agree. f1 hash `FD03C7660ED2FD2C` kept; a `e3cd9bc633793b17`; room3 the same 2 races on all 3 games |
 
 3-4 headless clients on one PC are slow (about 7 race frames/s here, 14.8 GB RAM and an integrated
 GPU: every client draws a 3-4 player split screen). `run-netplay.ps1 -Laps 1 -Render30 -FinishAt 4200`
@@ -748,7 +749,8 @@ Steps, each with a headless test and a play-test:
        (host Racers 24, 11 hub fakes): 13 humans, the joiner at slot 12, 24 racers, 2 races, the
        races agree at every check.
      - **Not yet:** friend battles (balloon, coin: their own vote and race sections, as Worldwide
-       battle), team VS, the racer count control on the room page, the GP (F5).
+       battle), team VS, the racer count control on the room page, the GP (F5). (All done
+       since: below.)
    - **F5 done headless (07.12.2026, `netplay_wfc.cpp`, `netplay.cpp`, `boot_race.cpp`,
      `netplay_relay.cpp`):** a friend room races GPs: 4 races (`kWfcGpRaces`) whose points add up,
      then the room page; the host's Start there begins the next GP. (This replaces F4's endless
@@ -845,6 +847,26 @@ Steps, each with a headless test and a play-test:
        the next GP from 0; 22 checks agree. (f8-team2 never raced: the harness read a stale `$Matches`
        for the host's profile, so the joiner had a path for a friend code; it uses `[regex]::Match`
        now.) f1 code and friend kept; a `e3cd9bc633793b17`; room3 the same 2 races on all 3 games.
+   - **The host's racer count on the room page (07.12.2026, `netplay_wfc.cpp`, `input/pad.cpp`):**
+     the friend room page (page 0x9D) has a help bar at the bottom (CtrlMenuInstructionText at
+     page+0xC40, `SetMessage` 0x807E9A38, filled with BMG 4370/4372/4374/4375 as its buttons are
+     selected). For the room's host it shows "Racers: N  (Left / Right)" instead (a
+     `CustomMessages::LabelBmg` label, slot 31, in BMG 4372's font), and D-pad Left/Right changes N
+     (held, it repeats after 18 frames, every 3) from the room's players (at least 2) to 100:
+     `LocalVs::SetDesiredCount`, the setting the VS rules page's Racers row and F10 > Local VS edit,
+     which the host's Start takes (`FriendRoomRacers`). Joiners keep the stock help text.
+     - **Input:** in the online menus the section's controller holder for player 0
+       (`GetControllerHolder(0)` 0x805EEE0C) is 0 (f9-c), and the input manager's first holder
+       (0x809BD70C +4) showed no actions for a held Right (f9-f), so the page reads the D-pad from
+       `pad.cpp`: every GameCube port's PADStatus after the bindings (so a PC controller too).
+       A real Wii Remote's D-pad does not go through there.
+     - **Test switch:** `MKW100_NETPLAY_WFC_TEST_RACERS=N` (N presses of Right, -N of Left, 8 frames
+       down and 8 up, before the test's Start; `f3.ps1 -TestRacers N`).
+     - **Tests:** f9-g (2 games, 12 racers, 1 lap, 4 Right presses): the help bar 12, then 13, 14,
+       15, 16; "starting race 1: course 0x13, 16 racers (2 humans)" and 16 racers on both games, 4
+       checks agree. (f9-d crashed at startup in func_800060A4 again, before any online code; the
+       rerun passed.) f1 code and friend kept (`FD03C7660ED2FD2C` after both runs); a
+       `e3cd9bc633793b17`; room3 the same 2 races on all 3 games.
 
 Play-tested (04.12.2026, ww-play-a, `play-netplay-menu.ps1 -Windows 1 -Bot worldwide`): the bot
 joined the user's Worldwide room and both voted. In the stock race section 0x68 MKW100's racer count
