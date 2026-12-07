@@ -390,6 +390,7 @@ refuses to start while a game is running.
 | 07.12.2026 | F5 friend room GPs: f5-a, f5-b (13 humans, 24 racers), f5-c, f5-d, f5-e (late joiner during race 2), f5-ww, f1/a/room3 regressions | a friend room races GPs of 4 races with points adding up, then the room page, whose Start begins the next GP. The Start carries the race's GP index and the points so far (relay changed: the server needs rebuilding). f5-a found the room page's second Start leaving the room (the open room ignored the close); f5-b found a late joiner crashing on a direct section change to the vote (now its page gets the host's ROOM start); f5-c found a newcomer taking a CPU's points (now newcomers start with 0, f5-e). Worldwide unchanged (f5-ww); a `e3cd9bc633793b17` unchanged; room3 the same 2 races on all 3 games |
 | 07.12.2026 | A human leaving mid-GP: f6-a, f6-b, f6-c (3 games, slot 1 leaves after race 1), f6-late, f6-ww, f1/a/room3 regressions | the human after a leaver took the leaver's points (the slots close up at each Start). The relay now moves the points to this race's slots: everyone keeps their own, a leaver's racer goes on as a CPU with its points, a newcomer starts with none (F5's newcomer step moved from the host's game into the relay). Relay changed again: the server needs rebuilding. a `e3cd9bc633793b17` unchanged; room3 the same 2 races on all 3 games |
 | 07.12.2026 | Friend battles: f7-balloon, -balloon2, -balloon3 (a whole GP), f7-coin, f7-vs, f1/a/room3 regressions | Balloon and Coin from the friend room's Start go through their own votes (0x62, 0x63) into the lockstep race as battles, GPs of 4 rounds, then the room page. f7-balloon found a battle's results "next" (0x4C) taken for Quit; f7-balloon2 found the menus' battle set ending after 2 team wins (0x38): it asks for 4 now. Coin: one round's totals differed on the joiner's results page (after the battle; the next round uses the host's). No relay change. a `e3cd9bc633793b17` unchanged; room3 the same 2 races on all 3 games |
+| 07.12.2026 | Friend team VS: f8-team, f8-team3 (a whole GP), f1/a/room3 regressions | Team VS from the friend room's Start goes through its vote (0x61) into the lockstep race in the game's team mode (section 0x24), GPs of 4, then the room page; same totals on both games, agree. No relay change. a `e3cd9bc633793b17` unchanged; room3 the same 2 races on all 3 games |
 
 3-4 headless clients on one PC are slow (about 7 race frames/s here, 14.8 GB RAM and an integrated
 GPU: every client draws a 3-4 player split screen). `run-netplay.ps1 -Laps 1 -Render30 -FinishAt 4200`
@@ -833,8 +834,17 @@ Steps, each with a headless test and a play-test:
        own totals page can show other numbers. f7-vs: VS friend GP unchanged. f1 code and friend
        kept (the first try crashed at startup in func_800060A4, before any online code; rerun
        passed); a `e3cd9bc633793b17`; room3 the same 2 races on all 3 games.
-     - **Not yet:** team VS (0x61/0x71, still the stock one), a coin battle's last totals page from
-       the host's numbers.
+     - **Not yet:** a coin battle's last totals page from the host's numbers.
+   - **Friend team VS (07.12.2026):** the host's Start, then Team VS, goes through its vote (section
+     0x61) into the room's lockstep race in the game's own red/blue team mode (`--race-teams`, section
+     0x24 with its team standings page), GPs of 4 as VS. The results' "next" is VS's 0x4B, the GP's
+     end too. A newcomer learns the mode from the Start's `--race-teams`. Teams: slot order, every
+     other racer red (BootRace, as offline team VS).
+     - **Tests:** f8-team (2 games, 12 racers, 1 lap): vote 0x61, section 0x24, 3 races, the same
+       totals on both. f8-team3: a whole GP (totals racer 2 10, 22, 34, 49 on both), the room page,
+       the next GP from 0; 22 checks agree. (f8-team2 never raced: the harness read a stale `$Matches`
+       for the host's profile, so the joiner had a path for a friend code; it uses `[regex]::Match`
+       now.) f1 code and friend kept; a `e3cd9bc633793b17`; room3 the same 2 races on all 3 games.
 
 Play-tested (04.12.2026, ww-play-a, `play-netplay-menu.ps1 -Windows 1 -Bot worldwide`): the bot
 joined the user's Worldwide room and both voted. In the stock race section 0x68 MKW100's racer count

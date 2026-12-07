@@ -86,7 +86,7 @@ constexpr uint32_t kSelectOwnCharacter = 28, kSelectOwnVehicle = 29;  // its sen
 constexpr uint32_t kSelectCourse = 60;             // s8: the vote's course, -1 until it is decided
 constexpr uint32_t kSectionWfcVote = 0x58;
 constexpr uint32_t kSectionFriendVote = 0x60;      // a friend room's VS vote (after the host's Start); + the mode
-constexpr uint32_t kFriendModeVs = 0, kFriendModeBalloon = 2, kFriendModeCoin = 3;  // the Start's mode buttons
+constexpr uint32_t kFriendModeVs = 0, kFriendModeTeamVs = 1, kFriendModeBalloon = 2, kFriendModeCoin = 3;  // the Start's mode buttons
 constexpr uint32_t kSectionFriendRoomPage = 0x56;  // the online pages after a friend room's GP: its room page
 
 bool GuestRam(uint32_t address) {
@@ -593,15 +593,10 @@ void RaceRoomFrame(CpuContext* ctx, uint32_t section) {
     const uint32_t roomType = controller ? Memory::Read32(controller + kControllerRoomType) : 0;
     const bool friendRoom = roomType == kRoomTypeFriendHost || roomType == kRoomTypeFriendJoin;
     // Its mode, as the host's Start chose it: the stock pages go to that mode's vote section (0x60 VS,
-    // 0x62 balloon, 0x63 coin; team VS, 0x61, is not the room's yet and stays the stock one).
-    if (friendRoom && linked && (section == kSectionFriendVote + kFriendModeVs || section == kSectionFriendVote + kFriendModeBalloon ||
-                                 section == kSectionFriendVote + kFriendModeCoin)) {
-        Netplay::SetWfcFriendMode(section - kSectionFriendVote);
-    }
-    const uint32_t friendMode = friendRoom && section >= kSectionFriendVote && section <= kSectionFriendVote + kFriendModeCoin &&
-                                        section != kSectionFriendVote + 1
-                                    ? section - kSectionFriendVote
-                                    : Netplay::WfcFriendMode();
+    // 0x61 team VS, 0x62 balloon, 0x63 coin).
+    const bool inFriendVote = friendRoom && section >= kSectionFriendVote && section <= kSectionFriendVote + kFriendModeCoin;
+    if (inFriendVote && linked) Netplay::SetWfcFriendMode(section - kSectionFriendVote);
+    const uint32_t friendMode = inFriendVote ? section - kSectionFriendVote : Netplay::WfcFriendMode();
     const uint32_t voteSection = friendRoom ? kSectionFriendVote + friendMode : kSectionWfcVote;
     // The whole group, past this game's view of it (12 players at most; netplay_lobby.cpp).
     const uint32_t members = group.totalMembers;
@@ -710,10 +705,12 @@ void RaceRoomFrame(CpuContext* ctx, uint32_t section) {
     // A friend room's battle (its Start's Balloon or Coin): the room's race is that battle, on the
     // vote's arena (red and blue teams, as every MKW100 battle).
     const uint32_t battle = !friendRoom ? 0 : friendMode == kFriendModeBalloon ? 1 : friendMode == kFriendModeCoin ? 2 : 0;
+    // Team VS: the room's race in the game's own red/blue team mode.
+    const bool teams = friendRoom && friendMode == kFriendModeTeamVs;
     RT_LOGF("netplay", "wfc: the vote chose course 0x%02X; starting the room's %s (%u racers%s)\n", unsigned(course),
-            battle == 2 ? "coin battle" : battle ? "balloon battle" : "race", racers,
+            battle == 2 ? "coin battle" : battle ? "balloon battle" : teams ? "team VS race" : "race", racers,
             friendRoom ? (", GP race " + std::to_string(series + 1) + " of " + std::to_string(Netplay::kWfcGpRaces)).c_str() : "");
-    Netplay::WfcRoomStart(uint32_t(course), racers, series, battle);
+    Netplay::WfcRoomStart(uint32_t(course), racers, series, battle, teams);
 }
 
 // ---- Friends (docs/mkw100/netplay.md, step 5, F1: codes and registering) ----

@@ -86,6 +86,7 @@ struct PanelRace {
     bool varied = false;   // CPUs: every character once, none of the humans' (--race-roster=varied)
     int series = -1;       // the online pages' room: the race's index in its series (a friend room's GP), -1 none
     uint32_t battle = 0;   // 0 a race, 1 a balloon battle, 2 a coin battle (--race-battle)
+    bool teams = false;    // a team VS race, red and blue (--race-teams)
 };
 struct PanelMember {
     uint32_t slot = 0;
@@ -159,9 +160,11 @@ constexpr uint32_t kWorldwideRacers = 24;       // Worldwide rooms: humans and C
 constexpr uint32_t kWfcGpRaces = 4;             // races per GP (their points add up), like a cup
 // Joins the race room at HOST:PORT; host: as the room's host (slot 0, it starts the races).
 void WfcRoomJoin(const std::string& address, const PanelPlayer& player, bool host, bool friendRoom = false);
-void WfcRoomStart(uint32_t course, uint32_t racers, int series, uint32_t battle = 0);  // host; series: the race's index in a GP (0 its first); battle as PanelRace's
-// A friend room's mode, as the host's Start chose it (the messages page's button id: 0 VS, 2 balloon, 3
-// coin): its vote section is 0x60 + mode and the stock race section that vote leaves for 0x70 + mode.
+// Host; series: the race's index in a GP (0 its first); battle and teams as PanelRace's.
+void WfcRoomStart(uint32_t course, uint32_t racers, int series, uint32_t battle = 0, bool teams = false);
+// A friend room's mode, as the host's Start chose it (the messages page's button id: 0 VS, 1 team VS,
+// 2 balloon, 3 coin): its vote section is 0x60 + mode and the stock race section that vote leaves for
+// 0x70 + mode.
 void SetWfcFriendMode(uint32_t mode);
 uint32_t WfcFriendMode();
 bool WfcRoom();             // the room is open for the online pages (game thread)

@@ -216,7 +216,7 @@ bool g_returning = false;    // after a race of the room: every section change g
 // section instead of the main menu, and the game goes back to the vote after each.
 bool g_wfcRoom = false;
 bool g_wfcFriend = false;  // that room is a friend room (its own vote and race sections, no VR)
-uint32_t g_wfcFriendMode = 0;  // its mode (Netplay::SetWfcFriendMode): 0 VS, 2 balloon, 3 coin
+uint32_t g_wfcFriendMode = 0;  // its mode (Netplay::SetWfcFriendMode): 0 VS, 1 team VS, 2 balloon, 3 coin
 int g_netplaySeriesRace = -1;  // the online pages' room: this race's index in its series (the Start's)
 bool g_wfcGpOver = false;  // a friend room's GP ended with this race: back to the room page, not the vote
 constexpr uint32_t kNetplaySectionNextRace = 0x4B;  // a results page's "next race"
@@ -1001,6 +1001,7 @@ void NetplayApplyStart(const uint8_t* data, size_t size) {
     if (g_wfcFriend) {
         const uint32_t mode = text.find("--race-battle=coin\n") != std::string::npos ? 3u
                               : text.find("--race-battle\n") != std::string::npos   ? 2u
+                              : text.find("--race-teams\n") != std::string::npos    ? 1u
                                                                                      : 0u;
         if (mode != g_wfcFriendMode) {
             RT_LOGF("netplay", "wfc: the friend room's mode is %u (from the host's race)\n", mode);
@@ -1400,7 +1401,7 @@ void NetplaySetPlayer(const Netplay::PanelPlayer& player) {
 }
 
 // The online pages' room: its vote section (Worldwide's or a friend room's, one per mode: 0x60 VS,
-// 0x62 balloon, 0x63 coin), and the stock race section its vote leaves for (0x70 + the mode).
+// 0x61 team VS, 0x62 balloon, 0x63 coin), and the stock race section its vote leaves for (0x70 + the mode).
 uint32_t NetplayWfcVoteSection() {
     return g_wfcFriend ? kNetplaySectionFriendVote + g_wfcFriendMode : kNetplaySectionWfcVote;
 }
@@ -2537,13 +2538,15 @@ void Netplay::PanelStartRace(const PanelRace& race) {
         BootRace::ParseArgument("--race-players=" + std::to_string(racers));
         if (race.varied) BootRace::ParseArgument("--race-roster=varied");
         if (race.battle) BootRace::ParseArgument(race.battle == 2 ? "--race-battle=coin" : "--race-battle");
+        if (race.teams && !race.battle) BootRace::ParseArgument("--race-teams");
         g_netplayDelay = std::clamp<uint32_t>(race.delay, 1, kNetplayMaxDelay);
         g_netplaySeriesRace = race.series;
         NetplayBuildStart();
         g_room.sendStart = true;
         g_room.lastSend = NetplayClock::now() - std::chrono::seconds(1);
         RT_LOGF("netplay", "starting race %u: %scourse 0x%02X, %u racers (%u humans), input delay %u\n", unsigned(g_room.roomRace),
-                race.battle == 2 ? "coin battle, " : race.battle ? "balloon battle, " : "", unsigned(race.course), racers, humans,
+                race.battle == 2 ? "coin battle, " : race.battle ? "balloon battle, " : race.teams ? "team VS, " : "", unsigned(race.course),
+                racers, humans,
                 g_netplayDelay);
     });
 }
@@ -2644,10 +2647,11 @@ void Netplay::WfcRoomJoin(const std::string& address, const PanelPlayer& player,
     });
 }
 
-void Netplay::WfcRoomStart(uint32_t course, uint32_t racers, int series, uint32_t battle) {
+void Netplay::WfcRoomStart(uint32_t course, uint32_t racers, int series, uint32_t battle, bool teams) {
     PanelRace race;
     race.series = series;
     race.battle = battle;
+    race.teams = teams;
     race.course = course;
     race.racers = racers;
     race.delay = kWfcRoomDelay;
