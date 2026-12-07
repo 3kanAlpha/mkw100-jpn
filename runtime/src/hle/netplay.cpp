@@ -166,6 +166,8 @@ constexpr uint32_t kNetplaySectionMainMenu = 0x41;   // SECTION_MAIN_MENU_FROM_M
 constexpr uint32_t kNetplaySectionWifi1 = 0x55, kNetplaySectionWifi2 = 0x5A;  // the menus' online buttons
 constexpr uint32_t kNetplaySectionWfcVote = 0x58;   // the online pages' VS vote section
 constexpr uint32_t kNetplaySectionWfcRace = 0x68;   // the online pages' VS race (the stock online race)
+constexpr uint32_t kNetplaySectionFriendVote = 0x60;  // a friend room's VS vote section
+constexpr uint32_t kNetplaySectionFriendRace = 0x70;  // a friend room's VS race (the stock one)
 
 // The room, through a host: joining takes a slot, the room shows every member, and the host's game
 // starts the race (Start: its race and every human's racer). The command line (--netplay-host /
@@ -212,6 +214,7 @@ bool g_returning = false;    // after a race of the room: every section change g
 // The room races for the game's own online pages (netplay_wfc.cpp): its races start from the vote
 // section instead of the main menu, and the game goes back to the vote after each.
 bool g_wfcRoom = false;
+bool g_wfcFriend = false;  // that room is a friend room (its own vote and race sections, no VR)
 constexpr uint32_t kNetplaySectionNextRace = 0x4B;  // a results page's "next race"
 bool g_wfcVoteDone = false;  // the vote's page asked for the stock race: its roulette is over
 bool g_heldSceneChange = false;  // that SetNextSection was skipped: skip its RequestSceneChange too
@@ -1334,6 +1337,7 @@ void NetplayRoomClose(bool tell) {
     g_menuRaceSeen = false;
     g_returning = false;
     g_wfcRoom = false;
+    g_wfcFriend = false;
     g_wfcVoteDone = false;
     BootRace::ResetSetup();
     BootRace::EndMenuRace();
@@ -1360,6 +1364,15 @@ void NetplaySetPlayer(const Netplay::PanelPlayer& player) {
     else g_netplayRacer.reset();
 }
 
+// The online pages' room: its vote section (Worldwide's or a friend room's), and the stock race
+// section its vote leaves for.
+uint32_t NetplayWfcVoteSection() {
+    return g_wfcFriend ? kNetplaySectionFriendVote : kNetplaySectionWfcVote;
+}
+uint32_t NetplayWfcRaceSection() {
+    return g_wfcFriend ? kNetplaySectionFriendRace : kNetplaySectionWfcRace;
+}
+
 // The main menu, settled (no section change under way): where a race of the room starts. For the
 // online pages' room: their vote section.
 bool NetplayInMainMenu() {
@@ -1369,13 +1382,13 @@ bool NetplayInMainMenu() {
     if (!NetplayGuestRam(section)) return false;
     const uint32_t id = Memory::Read32(section);
     if (Memory::Read32(sectionMgr + 0x30) != 0) return false;
-    if (g_wfcRoom) return id == kNetplaySectionWfcVote;
+    if (g_wfcRoom) return id == NetplayWfcVoteSection();
     return id >= kNetplaySectionMainMenuFirst && id <= kNetplaySectionMainMenuLast;
 }
 
 // Where the game goes after a race of the room.
 uint32_t NetplayRoomHome() {
-    return g_wfcRoom ? kNetplaySectionWfcVote : kNetplaySectionMainMenu;
+    return g_wfcRoom ? NetplayWfcVoteSection() : kNetplaySectionMainMenu;
 }
 
 void NetplayMenuBeginRace(CpuContext* ctx) {
@@ -2493,7 +2506,7 @@ bool Netplay::PanelOpenRequested() {
 
 uint32_t Netplay::RouteSection(uint32_t id) {
     if (g_returning && g_room.open) return NetplayRoomHome();  // a second section change after the race
-    if (g_wfcRoom && id == kNetplaySectionWfcRace) {
+    if (g_wfcRoom && id == NetplayWfcRaceSection()) {
         // The vote's result page leaves for the stock online race; the room's own race goes instead.
         // Until the room's race starts the page stays as it is, the roulette's course showing; the
         // host starts the race once its own roulette is over (netplay_wfc.cpp).
@@ -2539,7 +2552,7 @@ uint32_t Netplay::RouteSection(uint32_t id) {
     return id;
 }
 
-void Netplay::WfcRoomJoin(const std::string& address, const PanelPlayer& player, bool host) {
+void Netplay::WfcRoomJoin(const std::string& address, const PanelPlayer& player, bool host, bool friendRoom) {
     if (!host) {
         PanelJoin(address, player);
     } else {
@@ -2562,7 +2575,10 @@ void Netplay::WfcRoomJoin(const std::string& address, const PanelPlayer& player,
             NetplayRoomOpen(true);
         });
     }
-    NetplayPanelCommand([] { g_wfcRoom = g_room.open; });
+    NetplayPanelCommand([friendRoom] {
+        g_wfcRoom = g_room.open;
+        g_wfcFriend = g_room.open && friendRoom;
+    });
 }
 
 void Netplay::WfcRoomStart(uint32_t course, uint32_t racers) {
@@ -2603,7 +2619,7 @@ float Netplay::ResultsSecondsLeft() {
 }
 
 bool Netplay::VrRace() {
-    return g_wfcRoom && g_room.menu && g_menuRace;
+    return g_wfcRoom && !g_wfcFriend && g_room.menu && g_menuRace;  // no VR in friend rooms (stock)
 }
 
 uint32_t Netplay::RoomRace() {

@@ -386,6 +386,7 @@ refuses to start while a game is running.
 | 06.12.2026 | Item sweep (sweep-a-*, b-4): every item 0-18 in turn, 24 racers, 11 fakes, the second game at slot 12 (`run-netplay.ps1 -HighSlot`, its own racer past 12 as the 13th human of a room), `-GiveItem` every 300 frames, 1 lap | the scripted drivers stay at the back, so back-of-the-pack items hardly come up by themselves (the user's point); handing them out covers every item. All 19 the same race on both games, no crash, no drop, no desync (9-14 rounds used per item). The first mushroom run crawled at 2 race frames/s on the second game (no crash, the drop rightly stayed off since it moved on); its rerun passed: PC load, not the item |
 | 06.12.2026 | F2 friend presence: f2-a, f2-b (one game serving the lobby, `netplay_friend.py` fakes), the server's `--friends` file, f1-f2, rec-f2-a, rec-f2-room3 | the friend list's status now comes from the lobby (Presence / Friends): a fake friend in an open room showed as search type 3, offline as 1, online as 2; a code sent with another key is refused (taken), and the binding is kept in a file. f2-a found the fake tool's Presence 4 bytes short of the C struct (padded to 144), which the lobby ignored; fixed in the tool. f1-f2: code and friend kept across runs; a `e3cd9bc633793b17` unchanged; room3 the same 2 races on all 3 games |
 | 06.12.2026 | F3 friend rooms: f3-a..e (two games, the host serving the lobby; f3-e with 11 hub fakes and refused hubs), f3-r1 (the standalone server, a fake friend in a room that doesn't exist), f3-ww, f1-f3, rec-f3-a, rec-f3-room3 | Create Room opens a friend room (lobby version 4, group id in the search) and the friend joins it from the friend list: Join needs the friend's data, so the Mii now comes through the lobby (f3-c found Join doing nothing while it was pending; f3-b found the skipped Mii download from Nintendo's server disconnecting the game; f3-a found Create Room needing a friend in the licence's friend list, not just DWC's roster). f3-e: 13 players in 3 games in the friend room; a gone room and a full one refused. f3-r1: the game's refused Join goes back to the friend pages, no disconnect. f3-ww: Worldwide still reaches the race. f1-f3: code and friend kept; a `e3cd9bc633793b17` unchanged; room3 the same 2 races on all 3 games |
+| 07.12.2026 | F4 friend room races: f4-a, f4-b (host Racers 16), f4-c (Racers 24, 11 hub fakes), f4-ww, f1-f4, rec-f4-a, rec-f4b-room3 | the host's Start (VS) takes the room through the friend vote (section 0x60) into the lockstep race with the host's racer count; f4-a found the vote leaving for the stock friend race (section 0x70), which `netplay.cpp` now holds as it holds Worldwide's. f4-b: 2 races of 16 racers, the races agree at every check; f4-c: 13 humans (the joiner at slot 12), 24 racers, 2 races, agree. f4-ww: Worldwide 2 races of 24 racers, agree. f1-f4: code and friend kept; a `e3cd9bc633793b17` unchanged; room3 the same 2 races on all 3 games (rec-f4-room3 lost a game to the webgpu_dawn startup crash, not ours; rerun rec-f4b-room3 passed) |
 
 3-4 headless clients on one PC are slow (about 7 race frames/s here, 14.8 GB RAM and an integrated
 GPU: every client draws a 3-4 player split screen). `run-netplay.ps1 -Laps 1 -Render30 -FinishAt 4200`
@@ -714,6 +715,36 @@ Steps, each with a headless test and a play-test:
        and lends the game's Mii; the game's Join was refused, back to state 5 and message page
        0x4D, no disconnect. Not yet: the room page past 12 (it shows 12 at most), the host's Start
        (F4), saving received Miis.
+   - **F4 done headless (07.12.2026, `netplay_wfc.cpp`, `netplay.cpp`):** the host's Start, the
+     vote and the lockstep race in friend rooms, with the host's racer count.
+     - **Start (stock):** `Pages::FriendRoom::OnStartButtonClick` (0x805D906C) opens the messages
+       page (0x9E) in its mode list; `FriendRoomMessages::OnModeButtonClick` (0x805DCD78) sends a
+       ROOM packet "start" (event 1, the mode: 0 VS, 1 team VS, 2 balloon, 3 coin, and a sequence
+       number) through `RKNet::ROOMHandler::SetToSend` (0x8065AE70). ROOM packets go through the
+       lobby like every room packet, so every game in the room gets it and the stock pages take
+       them to the friend room's VS vote (section 0x60); the stock host also closes matching then
+       (action 2), so the lobby's room closes and the games join its race room, as in Worldwide.
+     - **Race:** in section 0x60 the host waits for the vote's course and for every player of the
+       lobby's room in the race room, then starts the race; the vote's way to the stock friend
+       race (section 0x70) is held and the lockstep race goes instead (`netplay.cpp` knows the room
+       is a friend room from `WfcRoomJoin`: its vote and race sections, and no VR, as stock friend
+       rooms have none). After the race every game goes back to the vote (0x60), and the next race
+       starts the same way; the host reopens the room during races for newcomers (up to 100
+       players), who join at the next vote. A friend room keeps status 3 while racing, so friends
+       can still Join.
+     - **Racer count:** the host's own Racers setting (the VS rules page's Racers row, or F10 >
+       Local VS), 2-100 and never fewer than the room's players; CPUs fill the rest. Every game
+       races with the count in the host's start. A control on the room page itself (the plan) is
+       not there yet.
+     - **Tests:** `MKW100_NETPLAY_WFC_TEST_FRIENDS=host` now also starts the room (VS) once the
+       lobby's room has `MKW100_NETPLAY_WFC_TEST_START_PLAYERS` players (default 2), the way the
+       mode button does. f4-a (before the race change): Start → both games through the vote in
+       section 0x60, then the stock race 0x70. f4-b (host Racers 16): 2 races of 16 racers (2
+       humans), "2 races agree" at every check to frame 8400, back to the vote after each. f4-c
+       (host Racers 24, 11 hub fakes): 13 humans, the joiner at slot 12, 24 racers, 2 races, the
+       races agree at every check.
+     - **Not yet:** friend battles (balloon, coin: their own vote and race sections, as Worldwide
+       battle), team VS, the racer count control on the room page, the GP (F5).
 
 Play-tested (04.12.2026, ww-play-a, `play-netplay-menu.ps1 -Windows 1 -Bot worldwide`): the bot
 joined the user's Worldwide room and both voted. In the stock race section 0x68 MKW100's racer count

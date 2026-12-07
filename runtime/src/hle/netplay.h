@@ -156,7 +156,7 @@ constexpr uint32_t kWfcRoomDelay = 4;           // input delay in race frames
 constexpr uint32_t kWorldwideRacers = 24;       // Worldwide rooms: humans and CPUs to fill (user, 04.12.2026)
 constexpr uint32_t kWfcGpRaces = 4;             // races per GP (their points add up), like a cup
 // Joins the race room at HOST:PORT; host: as the room's host (slot 0, it starts the races).
-void WfcRoomJoin(const std::string& address, const PanelPlayer& player, bool host);
+void WfcRoomJoin(const std::string& address, const PanelPlayer& player, bool host, bool friendRoom = false);
 void WfcRoomStart(uint32_t course, uint32_t racers);  // host
 bool WfcRoom();             // the room is open for the online pages (game thread)
 uint32_t WfcRoomMembers();  // members in it, back from their races (0 before this game is in)
