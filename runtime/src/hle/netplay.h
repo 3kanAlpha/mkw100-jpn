@@ -84,6 +84,7 @@ struct PanelRace {
     uint32_t racers = 12;  // humans and CPUs (at least the humans)
     uint32_t delay = 4;    // input delay in race frames
     bool varied = false;   // CPUs: every character once, none of the humans' (--race-roster=varied)
+    int series = -1;       // the online pages' room: the race's index in its series (a friend room's GP), -1 none
 };
 struct PanelMember {
     uint32_t slot = 0;
@@ -157,7 +158,7 @@ constexpr uint32_t kWorldwideRacers = 24;       // Worldwide rooms: humans and C
 constexpr uint32_t kWfcGpRaces = 4;             // races per GP (their points add up), like a cup
 // Joins the race room at HOST:PORT; host: as the room's host (slot 0, it starts the races).
 void WfcRoomJoin(const std::string& address, const PanelPlayer& player, bool host, bool friendRoom = false);
-void WfcRoomStart(uint32_t course, uint32_t racers);  // host
+void WfcRoomStart(uint32_t course, uint32_t racers, int series);  // host; series: the race's index in a GP (0 its first)
 bool WfcRoom();             // the room is open for the online pages (game thread)
 uint32_t WfcRoomMembers();  // members in it, back from their races (0 before this game is in)
 bool WfcVoteDone();         // the vote's roulette is over (its page asked for the stock race)

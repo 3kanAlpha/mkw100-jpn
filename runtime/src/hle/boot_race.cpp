@@ -574,6 +574,29 @@ void EndMenuRace() {
     g_course.reset();
 }
 
+std::vector<uint8_t> SeriesBytes() {
+    std::vector<uint8_t> bytes;
+    bytes.reserve(g_seriesTotals.size() * 3);
+    for (size_t i = 0; i < g_seriesTotals.size(); ++i) {
+        bytes.push_back(uint8_t(g_seriesTotals[i]));
+        bytes.push_back(uint8_t(g_seriesTotals[i] >> 8));
+        bytes.push_back(i < g_seriesPlaces.size() ? g_seriesPlaces[i] : 0);
+    }
+    return bytes;
+}
+
+void SetSeriesState(const uint8_t* data, size_t size) {
+    const size_t count = size / 3;
+    g_seriesTotals.assign(count, 0);
+    g_seriesPlaces.assign(count, 0);
+    for (size_t i = 0; i < count; ++i) {
+        g_seriesTotals[i] = uint16_t(data[i * 3] | data[i * 3 + 1] << 8);
+        g_seriesPlaces[i] = data[i * 3 + 2];
+    }
+    RT_LOGF("boot-race", "netplay series: the host's points so far for %u racers (racer 0 %u, racer 1 %u)\n", unsigned(count),
+            count > 0 ? g_seriesTotals[0] : 0u, count > 1 ? g_seriesTotals[1] : 0u);
+}
+
 void ReapplyMenuRace() {
     if (!g_course || !Netplay::WfcRoom() || !Netplay::MenuRace()) return;
     const uint32_t racedata = Memory::Read32(MKW_GADDR(809BD728));

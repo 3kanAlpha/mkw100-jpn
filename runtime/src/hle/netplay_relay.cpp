@@ -456,6 +456,7 @@ private:
         StartBody body{};
         std::memcpy(&body, data + sizeof(Header), sizeof(body));
         const size_t text = std::min<size_t>(body.textLength, size - sizeof(Header) - sizeof(body));
+        const size_t series = std::min<size_t>(body.seriesLength, size - sizeof(Header) - sizeof(body) - text);
         RemoveLeft();
         std::vector<size_t> order(clients_.size());
         for (size_t i = 0; i < order.size(); ++i) order[i] = i;
@@ -481,7 +482,8 @@ private:
         if (humans == 0) return;
         body.humans = uint16_t(humans);
         body.textLength = uint16_t(text);
-        start_.assign(sizeof(Header) + sizeof(body) + text + humans * 4, 0);
+        body.seriesLength = uint16_t(series);
+        start_.assign(sizeof(Header) + sizeof(body) + text + humans * 4 + series, 0);
         std::memcpy(start_.data() + sizeof(Header), &body, sizeof(body));
         std::memcpy(start_.data() + sizeof(Header) + sizeof(body), data + sizeof(Header) + sizeof(body), text);
         for (uint32_t slot = 0; slot < humans; ++slot) {
@@ -489,6 +491,10 @@ private:
             start_[sizeof(Header) + sizeof(body) + text + slot * 2 + 1] = members_[slot].vehicle;
             start_[sizeof(Header) + sizeof(body) + text + humans * 2 + slot * 2] = uint8_t(members_[slot].vr);
             start_[sizeof(Header) + sizeof(body) + text + humans * 2 + slot * 2 + 1] = uint8_t(members_[slot].vr >> 8);
+        }
+        if (series) {
+            std::memcpy(start_.data() + sizeof(Header) + sizeof(body) + text + humans * 4,
+                        data + sizeof(Header) + sizeof(body) + text, series);
         }
         humans_ = humans;
         started_ = true;

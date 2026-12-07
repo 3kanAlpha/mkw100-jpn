@@ -60,4 +60,9 @@ void ReapplyMenuRace();
 // totals on as the game does between offline VS races (RacedataScenario::AdvanceRace). -1: not a
 // series (every race on its own, the in-game panel's room).
 void SetSeriesRace(int index);
+// The series so far, as the host's Start carries it to the room (netplay_protocol.h): per racer its
+// points total (u16, little-endian) and its place in the last race (u8). SetSeriesState: a newcomer
+// takes the host's.
+std::vector<uint8_t> SeriesBytes();
+void SetSeriesState(const uint8_t* data, size_t size);
 } // namespace BootRace

@@ -168,6 +168,7 @@ constexpr uint32_t kNetplaySectionWfcVote = 0x58;   // the online pages' VS vote
 constexpr uint32_t kNetplaySectionWfcRace = 0x68;   // the online pages' VS race (the stock online race)
 constexpr uint32_t kNetplaySectionFriendVote = 0x60;  // a friend room's VS vote section
 constexpr uint32_t kNetplaySectionFriendRace = 0x70;  // a friend room's VS race (the stock one)
+constexpr uint32_t kNetplaySectionFriendRoom = 0x56;  // the online pages from a friend room's race: its room page
 
 // The room, through a host: joining takes a slot, the room shows every member, and the host's game
 // starts the race (Start: its race and every human's racer). The command line (--netplay-host /
@@ -215,6 +216,8 @@ bool g_returning = false;    // after a race of the room: every section change g
 // section instead of the main menu, and the game goes back to the vote after each.
 bool g_wfcRoom = false;
 bool g_wfcFriend = false;  // that room is a friend room (its own vote and race sections, no VR)
+int g_netplaySeriesRace = -1;  // the online pages' room: this race's index in its series (the Start's)
+bool g_wfcGpOver = false;  // a friend room's GP ended with this race: back to the room page, not the vote
 constexpr uint32_t kNetplaySectionNextRace = 0x4B;  // a results page's "next race"
 bool g_wfcVoteDone = false;  // the vote's page asked for the stock race: its roulette is over
 bool g_heldSceneChange = false;  // that SetNextSection was skipped: skip its RequestSceneChange too
@@ -983,6 +986,12 @@ void NetplayApplyStart(const uint8_t* data, size_t size) {
     }
     const std::string text(reinterpret_cast<const char*>(data) + sizeof(body), textLength);
     const uint8_t* choices = data + sizeof(body) + textLength;
+    // The series: the race's index in it, and for a later race the host's points so far.
+    g_netplaySeriesRace = body.seriesRace ? int(body.seriesRace) - 1 : -1;
+    const size_t seriesAt = sizeof(body) + textLength + body.humans * 4u;
+    if (!g_netplayHosting && g_netplaySeriesRace > 0 && body.seriesLength && seriesAt + body.seriesLength <= size) {
+        BootRace::SetSeriesState(data + seriesAt, body.seriesLength);
+    }
     std::string race;
     if (!g_netplayHosting) {
         BootRace::ResetSetup();
@@ -1144,6 +1153,36 @@ void NetplayRoomOpen(bool menu) {
     RT_LOGF("netplay", "joining the host at %s:%u as %s\n", relay.host.c_str(), unsigned(relay.port), g_netplayName.c_str());
 }
 
+// A GP's later race with more humans than the last one (newcomers between races). The series'
+// racers are the humans first, then the CPUs, so as they were each newcomer would take over a CPU's
+// points and grid place (f5-c: the newcomer at slot 2 started with that CPU's 13 points). Instead the
+// newcomers go in after the last race's humans with no points, the CPUs move down a place each and
+// the last ones drop out (the racer count stays), and the newcomers start from the grid places the
+// dropped CPUs left (the back of the grid, as a stock newcomer starts).
+std::vector<uint8_t> NetplaySeriesWithNewcomers(const std::vector<uint8_t>& bytes, uint32_t oldHumans, uint32_t newHumans) {
+    const size_t count = bytes.size() / 3;
+    if (newHumans <= oldHumans || oldHumans >= count) return bytes;
+    const size_t add = std::min<size_t>(newHumans - oldHumans, count - oldHumans);
+    std::vector<std::array<uint8_t, 3>> entries(count);
+    for (size_t i = 0; i < count; ++i) entries[i] = {bytes[i * 3], bytes[i * 3 + 1], bytes[i * 3 + 2]};
+    uint8_t lastPlace = 0;
+    for (const auto& e : entries) lastPlace = std::max(lastPlace, e[2]);
+    entries.insert(entries.begin() + std::ptrdiff_t(oldHumans), add, std::array<uint8_t, 3>{0, 0, 0});
+    entries.resize(count);
+    std::vector<bool> used(size_t(lastPlace) + 1, false);
+    for (const auto& e : entries) used[e[2]] = true;
+    uint8_t place = 1;
+    for (size_t i = oldHumans; i < oldHumans + add; ++i) {
+        while (place <= lastPlace && used[place]) ++place;
+        if (place <= lastPlace) entries[i][2] = place++;
+    }
+    std::vector<uint8_t> out;
+    out.reserve(count * 3);
+    for (const auto& e : entries) out.insert(out.end(), e.begin(), e.end());
+    RT_LOGF("netplay", "GP: %u newcomer(s) after the last race's %u humans start with no points\n", unsigned(add), oldHumans);
+    return out;
+}
+
 // Host: the Start datagram for its race (the boot-race options and [local_vs] race settings); its
 // header is filled in when sent.
 void NetplayBuildStart() {
@@ -1154,12 +1193,23 @@ void NetplayBuildStart() {
         throw std::runtime_error("netplay: the race options are too long to send (" + std::to_string(text.size()) + " bytes, at most " +
                                  std::to_string(NetplayWire::kStartTextMax) + ")");
     }
+    // A later race of a series (a friend room's GP): the points so far go with it, for newcomers.
+    std::vector<uint8_t> series = g_netplaySeriesRace > 0 ? BootRace::SeriesBytes() : std::vector<uint8_t>{};
+    if (!series.empty() && g_room.members > g_netplayHumans && g_netplayHumans > 0) {
+        series = NetplaySeriesWithNewcomers(series, g_netplayHumans, g_room.members);
+        BootRace::SetSeriesState(series.data(), series.size());  // the host races with it too
+    }
     NetplayWire::StartBody startBody{};
     startBody.delay = uint8_t(g_netplayDelay);
+    startBody.seriesRace = uint8_t(g_netplaySeriesRace >= 0 ? g_netplaySeriesRace + 1 : 0);
     startBody.textLength = uint16_t(text.size());
-    g_room.start.assign(sizeof(NetplayHeader) + sizeof(startBody) + text.size(), 0);
+    startBody.seriesLength = uint16_t(series.size());
+    g_room.start.assign(sizeof(NetplayHeader) + sizeof(startBody) + text.size() + series.size(), 0);
     std::memcpy(g_room.start.data() + sizeof(NetplayHeader), &startBody, sizeof(startBody));
     std::memcpy(g_room.start.data() + sizeof(NetplayHeader) + sizeof(startBody), text.data(), text.size());
+    if (!series.empty()) {
+        std::memcpy(g_room.start.data() + sizeof(NetplayHeader) + sizeof(startBody) + text.size(), series.data(), series.size());
+    }
 }
 
 void NetplayRoomSend(NetplayClock::time_point now) {
@@ -1338,6 +1388,8 @@ void NetplayRoomClose(bool tell) {
     g_returning = false;
     g_wfcRoom = false;
     g_wfcFriend = false;
+    g_netplaySeriesRace = -1;
+    g_wfcGpOver = false;
     g_wfcVoteDone = false;
     BootRace::ResetSetup();
     BootRace::EndMenuRace();
@@ -1382,12 +1434,14 @@ bool NetplayInMainMenu() {
     if (!NetplayGuestRam(section)) return false;
     const uint32_t id = Memory::Read32(section);
     if (Memory::Read32(sectionMgr + 0x30) != 0) return false;
-    if (g_wfcRoom) return id == NetplayWfcVoteSection();
+    if (g_wfcRoom) return id == NetplayWfcVoteSection() || (g_wfcGpOver && id == kNetplaySectionFriendRoom);
     return id >= kNetplaySectionMainMenuFirst && id <= kNetplaySectionMainMenuLast;
 }
 
-// Where the game goes after a race of the room.
+// Where the game goes after a race of the room: a friend room's next vote, or its room page once
+// its GP is over (the host starts the next GP there).
 uint32_t NetplayRoomHome() {
+    if (g_wfcRoom && g_wfcGpOver) return kNetplaySectionFriendRoom;
     return g_wfcRoom ? NetplayWfcVoteSection() : kNetplaySectionMainMenu;
 }
 
@@ -1399,12 +1453,13 @@ void NetplayMenuBeginRace(CpuContext* ctx) {
     g_menuRaceSeen = false;
     g_wfcVoteDone = false;
     g_heldSceneChange = false;
+    g_wfcGpOver = false;
     RaceOracle::Reset();
     // The online pages' room (Worldwide) scores VR, not a GP's points: every race is a series' first,
     // so nothing carries over from the last race (its places set the next grid otherwise). A newcomer
     // between races (wfc25-late) has no last race: its grid differed and its race crashed ("racer 0
     // has rank 0 of 24"). Friend rooms' GPs (kWfcGpRaces) will need the host's series in its Start.
-    BootRace::SetSeriesRace(g_wfcRoom && g_netplayRace > 0 ? 0 : -1);
+    BootRace::SetSeriesRace(g_wfcRoom && g_netplayRace > 0 ? std::max(g_netplaySeriesRace, 0) : -1);
     RT_LOGF("netplay", "race %u starts from the menu: slot %u, %u humans\n", unsigned(g_netplayRace), g_netplaySlot, g_netplayHumans);
     if (!BootRace::StartMenuRace(ctx)) throw std::runtime_error("netplay: the race could not be started from this menu");
 }
@@ -1412,6 +1467,9 @@ void NetplayMenuBeginRace(CpuContext* ctx) {
 // The race of the room is over (its results are done): back to the menus and the room.
 void NetplayMenuRaceOver() {
     if (g_auto.mode != NetplayAuto::Mode::Off) ++g_auto.done;
+    g_wfcGpOver = g_wfcRoom && g_wfcFriend && g_netplaySeriesRace == int(Netplay::kWfcGpRaces) - 1;
+    if (g_wfcGpOver) RT_LOGF("netplay", "wfc: the GP is over (race %d of %u); back to the room page\n", g_netplaySeriesRace + 1,
+                             Netplay::kWfcGpRaces);
     g_returning = true;
     g_netplayRequested = false;
     g_menuRace = false;
@@ -2480,6 +2538,7 @@ void Netplay::PanelStartRace(const PanelRace& race) {
         BootRace::ParseArgument("--race-players=" + std::to_string(racers));
         if (race.varied) BootRace::ParseArgument("--race-roster=varied");
         g_netplayDelay = std::clamp<uint32_t>(race.delay, 1, kNetplayMaxDelay);
+        g_netplaySeriesRace = race.series;
         NetplayBuildStart();
         g_room.sendStart = true;
         g_room.lastSend = NetplayClock::now() - std::chrono::seconds(1);
@@ -2581,8 +2640,9 @@ void Netplay::WfcRoomJoin(const std::string& address, const PanelPlayer& player,
     });
 }
 
-void Netplay::WfcRoomStart(uint32_t course, uint32_t racers) {
+void Netplay::WfcRoomStart(uint32_t course, uint32_t racers, int series) {
     PanelRace race;
+    race.series = series;
     race.course = course;
     race.racers = racers;
     race.delay = kWfcRoomDelay;

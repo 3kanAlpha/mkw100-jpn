@@ -387,6 +387,7 @@ refuses to start while a game is running.
 | 06.12.2026 | F2 friend presence: f2-a, f2-b (one game serving the lobby, `netplay_friend.py` fakes), the server's `--friends` file, f1-f2, rec-f2-a, rec-f2-room3 | the friend list's status now comes from the lobby (Presence / Friends): a fake friend in an open room showed as search type 3, offline as 1, online as 2; a code sent with another key is refused (taken), and the binding is kept in a file. f2-a found the fake tool's Presence 4 bytes short of the C struct (padded to 144), which the lobby ignored; fixed in the tool. f1-f2: code and friend kept across runs; a `e3cd9bc633793b17` unchanged; room3 the same 2 races on all 3 games |
 | 06.12.2026 | F3 friend rooms: f3-a..e (two games, the host serving the lobby; f3-e with 11 hub fakes and refused hubs), f3-r1 (the standalone server, a fake friend in a room that doesn't exist), f3-ww, f1-f3, rec-f3-a, rec-f3-room3 | Create Room opens a friend room (lobby version 4, group id in the search) and the friend joins it from the friend list: Join needs the friend's data, so the Mii now comes through the lobby (f3-c found Join doing nothing while it was pending; f3-b found the skipped Mii download from Nintendo's server disconnecting the game; f3-a found Create Room needing a friend in the licence's friend list, not just DWC's roster). f3-e: 13 players in 3 games in the friend room; a gone room and a full one refused. f3-r1: the game's refused Join goes back to the friend pages, no disconnect. f3-ww: Worldwide still reaches the race. f1-f3: code and friend kept; a `e3cd9bc633793b17` unchanged; room3 the same 2 races on all 3 games |
 | 07.12.2026 | F4 friend room races: f4-a, f4-b (host Racers 16), f4-c (Racers 24, 11 hub fakes), f4-ww, f1-f4, rec-f4-a, rec-f4b-room3 | the host's Start (VS) takes the room through the friend vote (section 0x60) into the lockstep race with the host's racer count; f4-a found the vote leaving for the stock friend race (section 0x70), which `netplay.cpp` now holds as it holds Worldwide's. f4-b: 2 races of 16 racers, the races agree at every check; f4-c: 13 humans (the joiner at slot 12), 24 racers, 2 races, agree. f4-ww: Worldwide 2 races of 24 racers, agree. f1-f4: code and friend kept; a `e3cd9bc633793b17` unchanged; room3 the same 2 races on all 3 games (rec-f4-room3 lost a game to the webgpu_dawn startup crash, not ours; rerun rec-f4b-room3 passed) |
+| 07.12.2026 | F5 friend room GPs: f5-a, f5-b (13 humans, 24 racers), f5-c, f5-d, f5-e (late joiner during race 2), f5-ww, f1/a/room3 regressions | a friend room races GPs of 4 races with points adding up, then the room page, whose Start begins the next GP. The Start carries the race's GP index and the points so far (relay changed: the server needs rebuilding). f5-a found the room page's second Start leaving the room (the open room ignored the close); f5-b found a late joiner crashing on a direct section change to the vote (now its page gets the host's ROOM start); f5-c found a newcomer taking a CPU's points (now newcomers start with 0, f5-e). Worldwide unchanged (f5-ww); a `e3cd9bc633793b17` unchanged; room3 the same 2 races on all 3 games |
 
 3-4 headless clients on one PC are slow (about 7 race frames/s here, 14.8 GB RAM and an integrated
 GPU: every client draws a 3-4 player split screen). `run-netplay.ps1 -Laps 1 -Render30 -FinishAt 4200`
@@ -745,6 +746,47 @@ Steps, each with a headless test and a play-test:
        races agree at every check.
      - **Not yet:** friend battles (balloon, coin: their own vote and race sections, as Worldwide
        battle), team VS, the racer count control on the room page, the GP (F5).
+   - **F5 done headless (07.12.2026, `netplay_wfc.cpp`, `netplay.cpp`, `boot_race.cpp`,
+     `netplay_relay.cpp`):** a friend room races GPs: 4 races (`kWfcGpRaces`) whose points add up,
+     then the room page; the host's Start there begins the next GP. (This replaces F4's endless
+     vote after vote.)
+     - **Points:** the netplay series (`BootRace::SetSeriesRace`, already there for menu rooms):
+       race 0 clears every racer's points, a later race carries each racer's total and its place
+       in the last race (the next grid) into the menu scenario, so every results page shows the
+       race's points and the totals. Worldwide stays every race on its own (VR).
+     - **Start (protocol):** `StartBody` gets `seriesRace` (1 + the race's index in its GP, 0 not a
+       series) and `seriesLength`: from a GP's second race the host's game sends the series so far
+       after its text (per racer the total, u16, and the last place, u8); the relay puts it after
+       the VRs. Every game takes the index and the points from the Start, so a newcomer between
+       races has the same points and grid as everyone (lockstep needs that: wfc25-late crashed
+       on a grid of its own). The protocol version stays 5 (the lobby already keeps builds apart).
+     - **Newcomers mid-GP:** the host keeps the room open during races (and on the room page
+       between GPs); a newcomer waits on the room page. The host's Start went long ago, so when the
+       room closes for the next vote the newcomer's page gets it as if from the host (the ROOM
+       packet "start" in `ROOMHandler`'s received packet of the host's aid, +0x38 + aid * 4) and
+       takes its own way to the vote; changing the section straight to the vote crashed in the
+       vote's driver models (f5-b). The host puts newcomers in after the last race's humans with
+       no points and the grid places of the CPUs that drop out (the racer count stays); without
+       that a newcomer took over a CPU's points (f5-c).
+     - **GP end:** after race 4 every game goes to section 0x56 (the online pages from a friend
+       room's race: the room page) instead of the vote. There the stock host's Start closes
+       matching; the room was open for newcomers, so that close went unanswered and the page left
+       the room (f5-a); now the host's Start on the room page always closes it.
+     - **Tests:** f5-a (2 games, 12 racers, 1 lap): a GP of 4 races, the same points on both, the
+       room page, the second Start (the room-page close bug). f5-b (13 humans with 11 hub fakes,
+       24 racers): 2 whole GPs, the second from the room page, the joiner at slot 12, the same
+       points on both; its late joiner crashed (the direct section change). f5-c (12 racers): the
+       late joiner joined during race 2, got the Start, raced races 3 and 4 as slot 2 with the
+       host's points, "3 races agree", and the next GP; but the late joiner had CPU racer 2's 13
+       points. f5-e (after the newcomer fix): "GP: 1 newcomer(s) after the last race's 2 humans
+       start with no points", race 3 points racer 2 = 0 on both, races 3 and 4 agree, race 5 a new
+       GP from 0. (f5-d's harness read the host's profile line while it was still being written,
+       so the joiner registered profile 0: the harness now waits for ", friend code".)
+       `f3.ps1 -LateJoin` starts a third game during GP race 2. Regressions on the same build:
+       f1 code and friend kept, a `e3cd9bc633793b17`, room3 the same 2 races on all 3 games,
+       f5-ww Worldwide 2 races of 24, agree.
+     - **Not yet:** a human leaving mid-GP (the slots close up, so the next human down takes the
+       leaver's points), a GP awards page (the race 4 totals page is the standings), friend battles.
 
 Play-tested (04.12.2026, ww-play-a, `play-netplay-menu.ps1 -Windows 1 -Bot worldwide`): the bot
 joined the user's Worldwide room and both voted. In the stock race section 0x68 MKW100's racer count

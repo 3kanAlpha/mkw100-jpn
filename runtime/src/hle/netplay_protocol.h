@@ -122,14 +122,16 @@ struct RoomEntry {
 static_assert(sizeof(RoomEntry) == 20);
 // Start: StartBody, then textLength bytes of text (the race: one boot-race argument per line, then
 // "local_vs:KEY=VALUE" lines), then humans pairs of (character, vehicle), then humans VRs (u16, the
-// Join's, little-endian).
+// Join's, little-endian), then seriesLength bytes of the series so far (the host's game sends them
+// after its text; the relay puts them last): per racer its points total (u16, little-endian) and its
+// place in the last race (u8), so a newcomer between a GP's races has the same points and grid.
 constexpr size_t kStartTextMax = 640;
 struct StartBody {
     uint16_t humans;  // slots 0..humans-1
     uint8_t delay;
-    uint8_t reserved;
+    uint8_t seriesRace;     // the online pages' room: 1 + the race's index in its series (0: not a series)
     uint16_t textLength;
-    uint16_t reserved2;
+    uint16_t seriesLength;  // the series so far (above), 0 for a series' first race
 };
 struct Record {
     uint8_t slot;

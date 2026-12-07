@@ -86,6 +86,7 @@ constexpr uint32_t kSelectOwnCharacter = 28, kSelectOwnVehicle = 29;  // its sen
 constexpr uint32_t kSelectCourse = 60;             // s8: the vote's course, -1 until it is decided
 constexpr uint32_t kSectionWfcVote = 0x58;
 constexpr uint32_t kSectionFriendVote = 0x60;      // a friend room's VS vote (after the host's Start)
+constexpr uint32_t kSectionFriendRoomPage = 0x56;  // the online pages after a friend room's GP: its room page
 
 bool GuestRam(uint32_t address) {
     return (address >= 0x80000000u && address < 0x81800000u) || (address >= 0x90000000u && address < 0x98000000u);
@@ -212,6 +213,7 @@ void TestFrame(CpuContext* ctx, uint32_t section) {
 // game: the packet at +0x2C60, the sender's aid at +0x2C64, the sequence at +0x2AF8.
 constexpr uint32_t kPageFriendRoomManager = 0x9C, kPageFriendRoom = 0x9D;
 constexpr uint32_t kRoomHandler = 0x809C20E0;
+constexpr uint32_t kRoomRecvPackets = 0x38;     // ROOMHandler: the packet received from each aid (u32)
 constexpr uint32_t kManagerSequence = 0x2AF8, kManagerOwnPacket = 0x2C60, kManagerOwnAid = 0x2C64;
 uint32_t CurrentSub(uint32_t controller);
 bool FriendRoomStart(CpuContext* ctx, uint32_t mode) {
@@ -237,6 +239,7 @@ bool FriendRoomStart(CpuContext* ctx, uint32_t mode) {
 void TestPressFriends(CpuContext* ctx, uint32_t page, uint32_t id, bool host) {
     static bool pressedMain = false, pressedFriends = false, pressedFriend = false, pressedJoin = false;
     static bool pressedStart = false;
+    if (host && id != kPageFriendRoom) pressedStart = false;  // the room page again (a GP is over): Start again
     const CpuContext saved = *ctx;
     ctx->gpr[3] = page;
     ctx->gpr[5] = 0;
@@ -335,6 +338,8 @@ constexpr uint32_t kRecvBufferBytes = 0x800;
 uint16_t g_lastAids = 0;
 uint32_t g_lastGroup = 0;
 bool g_openForNewcomers = false;  // the host reopened the lobby's room during a race (RaceRoomFrame)
+bool g_onRoomPage = false;         // the host is on a friend room's page between GPs (open for newcomers)
+bool g_roomPageStarted = false;    // and pressed Start there: the room closes for the vote
 
 std::string LobbyHost(uint16_t& port) {
     std::string host = "127.0.0.1";
@@ -494,8 +499,10 @@ void RoomPump(CpuContext* ctx) {
         return;
     case 2:
         // The stock host closes the room 40 s after its search; while a room race runs it stays open
-        // for newcomers (RaceRoomFrame), who join at the next vote.
-        if (!g_openForNewcomers) NetplayLobby::Suspend(true);
+        // for newcomers (RaceRoomFrame), who join at the next vote. On a friend room's page between
+        // GPs it is the host's Start: the room closes (the page waits for that; f5-a: left the room).
+        if (g_onRoomPage) g_roomPageStarted = true;
+        if (!g_openForNewcomers || g_onRoomPage) NetplayLobby::Suspend(true);
         Memory::Write32(controller + kControllerAction, 0);
         break;
     case 3:
@@ -559,7 +566,7 @@ uint32_t FriendRoomRacers(uint32_t players) {
     return std::clamp<uint32_t>(wanted, std::max<uint32_t>(players, 2), NetplayLobby::kMaxFriendPlayers);
 }
 
-void RaceRoomFrame(uint32_t section) {
+void RaceRoomFrame(CpuContext* ctx, uint32_t section) {
     static bool linked = false, started = false, sawUndecided = false;
     static uint32_t linkedGroup = 0, linkedPort = 0, lastSection = 0, sentRacer = 0xFFFF;
     const NetplayLobby::Group& group = NetplayLobby::Current();
@@ -583,6 +590,22 @@ void RaceRoomFrame(uint32_t section) {
     const uint32_t voteSection = friendRoom ? kSectionFriendVote : kSectionWfcVote;
     // The whole group, past this game's view of it (12 players at most; netplay_lobby.cpp).
     const uint32_t members = group.totalMembers;
+    // A newcomer to a friend room that joined during a race waits on the room page; the host's Start
+    // (its ROOM packet) is long gone, so when the room closes for the next vote the newcomer's page
+    // gets that Start as if from the host: the ROOM packet "start" (VS) in ROOMHandler's received
+    // packet of the host's aid (+0x38 + aid * 4), every frame until the page leaves (after 3 s, so a
+    // real Start, which closes the room too, goes first). Changing the section straight to the vote
+    // instead crashed in the vote's driver models (f5-b): the page's own way sets them up.
+    static uint32_t closedFrames = 0;
+    const uint32_t top = TopPage();
+    const bool waiting = friendRoom && !linked && members >= 2 && group.myAid != group.hostAid && section == kSectionWifi &&
+                         top && Memory::Read32(top + kPageId) == kPageFriendRoom && NetplayLobby::Suspended();
+    closedFrames = waiting ? closedFrames + 1 : 0;
+    const uint32_t roomHandler = Memory::Read32(kRoomHandler);
+    if (closedFrames >= 180 && group.hostAid < NetplayLobby::kMaxAids && GuestRam(roomHandler)) {
+        if (closedFrames == 180) RT_LOGF("netplay", "wfc: the friend room went on to its vote without this newcomer; its page gets the Start\n");
+        Memory::Write32(roomHandler + kRoomRecvPackets + group.hostAid * 4, 1u << 24 | 0x7Fu);
+    }
     const uint32_t handler = Memory::Read32(kSelectHandler);
     if (!linked && members >= 2 && NetplayLobby::Suspended() && GuestRam(handler)) {
         Netplay::PanelPlayer player;
@@ -621,7 +644,11 @@ void RaceRoomFrame(uint32_t section) {
     // waits on its search page; when the race is over the host closes the room again, the newcomer's
     // search page sees it closed and goes to the vote with everyone, and joins the race room (open by
     // then), so the host's start waits for it.
-    const bool open = linked && group.myAid == group.hostAid && Netplay::MenuRace() &&
+    // A friend room is open on its room page too, between GPs, until the host's Start.
+    g_onRoomPage = linked && group.myAid == group.hostAid && friendRoom && section == kSectionFriendRoomPage;
+    if (!g_onRoomPage) g_roomPageStarted = false;
+    const bool open = linked && group.myAid == group.hostAid &&
+                      (Netplay::MenuRace() || (g_onRoomPage && !g_roomPageStarted)) &&
                       group.totalPlayers < (friendRoom ? NetplayLobby::kMaxFriendPlayers : NetplayLobby::kMaxGroupPlayers);
     if (open != g_openForNewcomers) {
         g_openForNewcomers = open;
@@ -655,8 +682,17 @@ void RaceRoomFrame(uint32_t section) {
     // Worldwide: 24 racers. A friend room: the host's Racers setting (the VS rules page's row, or F10 >
     // Local VS), 2-100 and never fewer than the room's players; CPUs fill the rest.
     const uint32_t racers = friendRoom ? FriendRoomRacers(group.totalPlayers) : Netplay::kWorldwideRacers;
-    RT_LOGF("netplay", "wfc: the vote chose course 0x%02X; starting the room's race (%u racers)\n", unsigned(course), racers);
-    Netplay::WfcRoomStart(uint32_t(course), racers);
+    // A friend room races GPs: kWfcGpRaces races whose points add up, then the room page. Worldwide:
+    // every race on its own (VR).
+    static uint32_t gpRaces = 0, gpGroup = 0;
+    if (group.id != gpGroup) {
+        gpGroup = group.id;
+        gpRaces = 0;
+    }
+    const int series = friendRoom ? int(gpRaces++ % Netplay::kWfcGpRaces) : 0;
+    RT_LOGF("netplay", "wfc: the vote chose course 0x%02X; starting the room's race (%u racers%s)\n", unsigned(course), racers,
+            friendRoom ? (", GP race " + std::to_string(series + 1) + " of " + std::to_string(Netplay::kWfcGpRaces)).c_str() : "");
+    Netplay::WfcRoomStart(uint32_t(course), racers, series);
 }
 
 // ---- Friends (docs/mkw100/netplay.md, step 5, F1: codes and registering) ----
@@ -1231,7 +1267,7 @@ void Netplay::WfcFrame(CpuContext* ctx) {
     if (test) TestPressWorldwide(ctx);
     ServeLobbyOnce();
     RoomPump(ctx);
-    RaceRoomFrame(section);
+    RaceRoomFrame(ctx, section);
     TestRegisterFriend(ctx);
     FriendRoomLog();
     OpenHostFriends();
