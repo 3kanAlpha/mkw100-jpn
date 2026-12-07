@@ -38,6 +38,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
+#include <cstring>
 #include <deque>
 #include <map>
 #include <random>
@@ -91,6 +92,7 @@ struct Client {
     bool tool = false;              // a test tool (netplay_hub.py), not a game
     bool startAcked = false;
     bool left = false;              // sent Leave during a race: dropped when the room reopens
+    uint32_t raceSlot = kNoFrame;   // its first slot in the last race (kNoFrame: it was not in it)
     Where where = Where::Room;
     Clock::time_point lastHeard{};
     uint64_t bytesIn = 0, bytesOut = 0;  // since the last traffic line
@@ -109,6 +111,72 @@ struct Member {
     uint16_t vr = 0;  // the Join's (0: none)
     bool tool = false;
 };
+
+// A GP's points (the Start's series: per racer the total, u16 LE, and the last race's place, u8) are
+// in the last race's slots: its humans first, then the CPUs. This race's humans come from the
+// compacted slots, so the entries move with them: `fromOld` gives, per human of this race, its slot in
+// the last race (kNoFrame: a newcomer). A newcomer starts with no points from a grid place nobody
+// holds (the back); a human who left goes on as a CPU (right after the humans) with its points and
+// place, so nobody else takes them; the last CPUs drop out as the racer count stays. Without this,
+// whoever came after a leaver took the points of the human before it, and a newcomer a CPU's.
+std::vector<uint8_t> RemapSeries(const uint8_t* bytes, size_t size, const std::vector<uint32_t>& fromOld, uint32_t oldHumans) {
+    const size_t count = size / 3;
+    std::vector<uint8_t> out(bytes, bytes + size);
+    if (count == 0) return out;
+    oldHumans = uint32_t(std::min<size_t>(oldHumans, count));
+    using Entry = std::array<uint8_t, 3>;
+    auto entry = [&](size_t i) { return Entry{bytes[i * 3], bytes[i * 3 + 1], bytes[i * 3 + 2]}; };
+    std::vector<Entry> entries;
+    std::vector<bool> newcomer;
+    std::vector<bool> kept(oldHumans, false);
+    bool moved = false;
+    for (size_t i = 0; i < fromOld.size(); ++i) {
+        const uint32_t old = fromOld[i];
+        if (old < oldHumans && !kept[old]) {
+            kept[old] = true;
+            entries.push_back(entry(old));
+            newcomer.push_back(false);
+            moved = moved || old != i;
+        } else {
+            entries.push_back(Entry{0, 0, 0});
+            newcomer.push_back(true);
+            moved = true;
+        }
+    }
+    unsigned leavers = 0;
+    for (uint32_t old = 0; old < oldHumans; ++old) {
+        if (kept[old]) continue;
+        entries.push_back(entry(old));
+        newcomer.push_back(false);
+        ++leavers;
+        moved = true;
+    }
+    if (!moved) return out;
+    for (size_t i = oldHumans; i < count; ++i) {
+        entries.push_back(entry(i));
+        newcomer.push_back(false);
+    }
+    entries.resize(count);
+    newcomer.resize(count);
+    uint8_t lastPlace = 0;
+    for (size_t i = 0; i < count; ++i) lastPlace = std::max(lastPlace, bytes[i * 3 + 2]);
+    std::vector<bool> used(size_t(lastPlace) + 1, false);
+    unsigned newcomers = 0;
+    for (size_t i = 0; i < count; ++i) {
+        if (newcomer[i]) ++newcomers;
+        else used[entries[i][2]] = true;
+    }
+    uint8_t place = 1;
+    for (size_t i = 0; i < count; ++i) {
+        if (!newcomer[i]) continue;
+        while (place <= lastPlace && used[place]) ++place;
+        if (place <= lastPlace) entries[i][2] = place++;
+    }
+    for (size_t i = 0; i < count; ++i) std::memcpy(out.data() + i * 3, entries[i].data(), 3);
+    RT_LOGF("netplay-relay", "GP points: %u newcomer(s) start with none; %u human(s) who left go on as CPUs with theirs; the rest keep their own\n",
+            newcomers, leavers);
+    return out;
+}
 
 struct CheckEntry {
     uint8_t slot = 0;
@@ -462,10 +530,15 @@ private:
         for (size_t i = 0; i < order.size(); ++i) order[i] = i;
         std::sort(order.begin(), order.end(), [this](size_t a, size_t b) { return clients_[a].first < clients_[b].first; });
         std::vector<Member> members(kSlots);
+        std::vector<uint32_t> fromOld;  // per human of this race: its slot in the last race
         uint32_t humans = 0;
         for (const size_t i : order) {
             Client& client = clients_[i];
-            for (uint32_t k = 0; k < client.count; ++k) members[humans + k] = members_[client.first + k];
+            for (uint32_t k = 0; k < client.count; ++k) {
+                members[humans + k] = members_[client.first + k];
+                fromOld.push_back(client.raceSlot == kNoFrame ? kNoFrame : client.raceSlot + k);
+            }
+            client.raceSlot = humans;
             if (client.first != humans) {
                 RT_LOGF("netplay-relay", "slot %u is slot %u for this race\n", client.first, humans);
             }
@@ -493,10 +566,11 @@ private:
             start_[sizeof(Header) + sizeof(body) + text + humans * 2 + slot * 2 + 1] = uint8_t(members_[slot].vr >> 8);
         }
         if (series) {
-            std::memcpy(start_.data() + sizeof(Header) + sizeof(body) + text + humans * 4,
-                        data + sizeof(Header) + sizeof(body) + text, series);
+            const std::vector<uint8_t> moved = RemapSeries(data + sizeof(Header) + sizeof(body) + text, series, fromOld, lastRaceHumans_);
+            std::memcpy(start_.data() + sizeof(Header) + sizeof(body) + text + humans * 4, moved.data(), series);
         }
         humans_ = humans;
+        lastRaceHumans_ = humans;
         started_ = true;
         lastStart_ = Clock::time_point{};
         RT_LOGF("netplay-relay", "the host started the race with %u humans; the room is closed\n", humans);
@@ -884,6 +958,7 @@ private:
     uint8_t race_ = 1;                    // the race the room is in (or opens for next)
     Clock::time_point reopenAsked_{};     // the host's Reopen, waiting for racing games
     uint32_t humans_ = 0;  // set at the start
+    uint32_t lastRaceHumans_ = 0;  // the last start's (the series' slots), kept when the room reopens
     std::vector<uint8_t> start_;  // the Start datagram everyone gets (its header filled per client)
     Clock::time_point lastRoom_{}, lastStart_{};
     std::vector<std::pair<uint32_t, uint32_t>> fresh_;  // (slot, race frame) received since the last flush
