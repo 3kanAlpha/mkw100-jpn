@@ -41,6 +41,7 @@ LOBBY_SEARCH = struct.Struct("<QBBHB3x16sQII")    # build, mode, players, reserv
 LOBBY_GROUP = struct.Struct("<IBBH12sIHBB")       # id, my aid, host aid, aids, players, room address (0: the lobby's), room port, totals
 L_SEARCH, L_GROUP, L_PING, L_REFUSE = 1, 2, 6, 7
 SEARCH_TOOL = 1
+SEARCH_SHOW_FAKES = 2  # with SEARCH_TOOL: the lobby shows the fake players in the menus (puppets)
 NO_CHOICE = 0xFF  # the fakes race the host's roster
 
 
@@ -72,6 +73,8 @@ def main() -> int:
     parser.add_argument("--players", type=int, default=1, help="--lobby: the fake member's players")
     parser.add_argument("--friend-room", type=int, default=0,
                         help="--lobby: join this friend room (its group id) instead of Worldwide")
+    parser.add_argument("--show", action="store_true",
+                        help="--lobby: the fake players show in the menus (copies of the first non-host game's room packets)")
     parser.add_argument("--port", type=int, help="direct play: this hub's UDP port")
     parser.add_argument("--peer", action="append", default=[], help="direct play: HOST:PORT of a real client")
     parser.add_argument("--join", help="through a host: HOST:PORT of the host's relay")
@@ -109,7 +112,7 @@ def main() -> int:
                 lobby_sock.sendto(LOBBY_HEADER.pack(LOBBY_MAGIC, LOBBY_VERSION, L_PING, 0xFF, 0), lobby_addr)
             else:
                 mode = 6 if args.friend_room else 1  # FriendJoin / Worldwide
-                search = LOBBY_SEARCH.pack(0, mode, args.players, 0, SEARCH_TOOL, b"fake players", 0, args.friend_room, 0)
+                search = LOBBY_SEARCH.pack(0, mode, args.players, 0, SEARCH_TOOL | (SEARCH_SHOW_FAKES if args.show else 0), b"fake players", 0, args.friend_room, 0)
                 lobby_sock.sendto(LOBBY_HEADER.pack(LOBBY_MAGIC, LOBBY_VERSION, L_SEARCH, 0xFF, 0) + search, lobby_addr)
         while True:
             try:

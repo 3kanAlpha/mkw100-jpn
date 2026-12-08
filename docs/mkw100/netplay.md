@@ -1013,6 +1013,25 @@ Steps, each with a headless test and a play-test:
      joiner's "Players: 13  (12 on this page)"; 2 races of 16 racers (13 humans, the joiner at slot
      12), 4 checks agree. f1 kept (`CCDAFE0A0939547E` after both runs); a `e3cd9bc633793b17`; room3
      the same 2 races on all 3 games.
+   - **Play-test tools for one PC (08.12.2026, `play-netplay-menu.ps1`, `netplay_lobby.cpp`):**
+     - `-Bot friend-join` / `-Bot friend-host [-StartPlayers N] [-Mode 0-3]`: a headless friend. The
+       window and the bot keep their saves in `build-logs/netplay/friend-saves` (codes and registered
+       friends stay between runs). Once the window is online the bot starts with the window's code
+       registered (`MKW100_NETPLAY_WFC_TEST_FRIEND`) and the script prints the bot's code for the
+       player to register. friend-join joins the window's room; friend-host opens one and starts it.
+     - `-FakePlayers N -ShowFakes` (Worldwide bot, or friend-join): the fake players also show in the
+       window's menus. The lobby makes a puppet for each (up to a view of 12): a member with no game
+       that is in the views after the real members and sends each viewer a copy of every room packet
+       the template sends it (the earliest game that isn't the host: the bot, which doesn't see the
+       puppets). The RACE packet names no sender and the vote packet's player-to-aid map is the
+       host's, so each puppet is one more player with the bot's Mii, racer and vote. Puppets count
+       in no total; the hub's fake players still count and race. Needs the window to host (not
+       friend-host). puppet-a (f3, 11 hub fakes with `--show`): the host's room page counts 12
+       players, the VR page 12 rows, "Players: 13" in the help bar, the race 13 humans, checks agree;
+       puppet-off (the same without `--show`): the page counts 2 as before. Server smoke test passes.
+     - The Worldwide VS / Battle page (0x8C) showed the licence's u16 VR on its VS button (message
+       4202 from OnInit, the call returning to 0x8064C37C: the user saw 5000 there and 250000 on the
+       VR page); the full VR replaces it now (vrbtn-ww).
    - **Checked, no change (08.12.2026):** the host leaving when every joiner left (f6-b) is the
      stock game: alone in the vote, it shows its waiting page (0x50) and then a message (page 0x51)
      and goes back to the menus. A GP awards page: the stock online friend room has none either (the

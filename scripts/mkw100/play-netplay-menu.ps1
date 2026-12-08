@@ -40,7 +40,13 @@
 #               between races).
 # -FakePlayers N (with a worldwide bot): once a window searches, netplay_hub.py adds N fake players
 #               to the room. They count for the room's start and race as humans (driven by the hub),
-#               but the pages show no one past the room's view of 12 players.
+#               but the pages show no one past the room's view of 12 players. With -Bot friend-join:
+#               they join your friend room once you open it.
+# -ShowFakes (with -FakePlayers): the fake players also show in your menus (the globe, the vote,
+#               the friend room page), as many as fit the 12-player view, each a copy of the bot
+#               (its Mii, racer and vote): a full room's look on one PC. The lobby makes them from
+#               the bot's room packets (netplay_lobby.cpp, puppets), so your game must host: not
+#               with friend-host.
 # -Lobby HOST:PORT (sets -OnlinePages): every game uses that online server instead of a bot's own
 #               lobby, e.g. 127.0.0.1:7200 while Host-OnlineServer.cmd runs on this PC.
 #
@@ -62,8 +68,10 @@ param(
     [string]$Course = '0x08',
     [ValidateRange(2, 255)][int]$Players = 12,
     [switch]$OnlinePages,
-    # Fake players in the window's Worldwide room (a worldwide bot only).
+    # Fake players in the window's Worldwide room (a worldwide bot) or friend room (friend-join).
     [ValidateRange(0, 21)][int]$FakePlayers = 0,
+    # The fake players show in the menus too (see above).
+    [switch]$ShowFakes,
     # An online server (HOST:PORT) instead of a bot's own lobby.
     [string]$Lobby = ''
 )
@@ -72,7 +80,9 @@ $repo = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
 $root = Split-Path $repo -Parent
 $worldwide = $Bot -like 'worldwide*'
 $friendBot = $Bot -like 'friend-*'
-if ($FakePlayers -gt 0 -and !$worldwide) { throw '-FakePlayers needs -Bot worldwide or worldwide-late' }
+if ($FakePlayers -gt 0 -and !$worldwide -and $Bot -ne 'friend-join') { throw '-FakePlayers needs -Bot worldwide, worldwide-late or friend-join' }
+if ($ShowFakes -and ($FakePlayers -eq 0 -or $Bot -eq 'friend-host')) { throw '-ShowFakes needs -FakePlayers and a room your game hosts (not friend-host)' }
+$hubShow = if ($ShowFakes) { @('--show') } else { @() }
 if ($Lobby -and $Lobby -notmatch ':\d+$') { $Lobby += ':7200' }
 if (!$Exe) { $Exe = Join-Path $repo 'native-build-win/WiiCompiled.exe' }
 if (!$Stage) { $Stage = Join-Path $root 'MKW100-094/play-094' }
@@ -265,7 +275,7 @@ if ($worldwide -and $windowProcs.Count -gt 0 -and (($Lobby -and $Bot -eq 'worldw
         if ($FakePlayers -gt 0) {
             $lobbyAddress = if ($Lobby) { $Lobby } else { '127.0.0.1:7200' }
             $script:helpers += Start-Process python -WorkingDirectory $repo -WindowStyle Hidden -PassThru `
-                -ArgumentList @('-I', 'scripts/mkw100/netplay_hub.py', '--lobby', $lobbyAddress, '--players', "$FakePlayers", '--idle-exit', '120') `
+                -ArgumentList (@('-I', 'scripts/mkw100/netplay_hub.py', '--lobby', $lobbyAddress, '--players', "$FakePlayers", '--idle-exit', '120') + $hubShow) `
                 -RedirectStandardOutput (Join-Path $out 'hub.stdout.txt') -RedirectStandardError (Join-Path $out 'hub.stderr.txt')
             Write-Host "$FakePlayers fake players join your room (hub.stdout.txt)."
         }
@@ -318,6 +328,31 @@ if ($friendBot -and $windowProcs.Count -gt 0) {
                 Write-Host '  Then Friends > Create Room: the bot joins it. Start from the room page.' -ForegroundColor Green
             }
             [Console]::Beep(880, 300)
+            if ($FakePlayers -gt 0 -and $Bot -eq 'friend-join' -and !$Lobby) {
+                # The fake players join the room your game opens (the bot's lobby names it).
+                $roomId = $null
+                $deadline = (Get-Date).AddSeconds(900)
+                while (!$roomId -and (Get-Date) -lt $deadline -and @($windowProcs | Where-Object { !$_.HasExited }).Count -gt 0) {
+                    Start-Sleep -Seconds 1
+                    try {
+                        $stream = [IO.File]::Open($botLog, 'Open', 'Read', 'ReadWrite')
+                        try { $text = ([IO.StreamReader]::new($stream)).ReadToEnd() } finally { $stream.Dispose() }
+                        $m = [regex]::Match($text, 'joins group (\d+) \(friend room\) as member 0')
+                        if ($m.Success) { $roomId = $m.Groups[1].Value }
+                    } catch {}
+                }
+                if ($roomId) {
+                    $script:helpers += Start-Process python -WorkingDirectory $repo -WindowStyle Hidden -PassThru `
+                        -ArgumentList (@('-I', 'scripts/mkw100/netplay_hub.py', '--lobby', '127.0.0.1:7200', '--friend-room', $roomId,
+                            '--players', "$FakePlayers", '--idle-exit', '120') + $hubShow) `
+                        -RedirectStandardOutput (Join-Path $out 'hub.stdout.txt') -RedirectStandardError (Join-Path $out 'hub.stderr.txt')
+                    Write-Host "$FakePlayers fake players join your friend room (hub.stdout.txt)."
+                } else {
+                    Write-Host 'Your game opened no friend room; no fake players.' -ForegroundColor Red
+                }
+            } elseif ($FakePlayers -gt 0 -and $Lobby) {
+                Write-Host 'Fake players in a friend room need the bot''s lobby (no -Lobby).' -ForegroundColor Red
+            }
         } else {
             Write-Host 'The bot did not get online (see bot\stderr.txt).' -ForegroundColor Red
         }

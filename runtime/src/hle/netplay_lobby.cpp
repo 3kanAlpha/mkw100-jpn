@@ -178,14 +178,26 @@ bool ParseLobby(const uint8_t* data, int size, LobbyHeader& header) {
 // other member) are copied to every member that sees them but that they don't see, so its pages get
 // the host's vote and the others' USER data. Its own packets reach only those that see it. Test
 // tools' fake members (netplay_hub.py --lobby) count in the group but are in no view.
+//
+// Visible fakes (a test tool's Search with kSearchShowFakes, netplay_hub.py --show): for the menus
+// to show a full room on one PC, the lobby adds a puppet for each fake player (up to 12). A puppet
+// has no game and no address. It is in the views after the real members (as many as fit), and it
+// sends a copy of each room packet the template sends that viewer: the template is the group's
+// earliest game that isn't the host (a bot), which doesn't see the puppets itself. A RACE packet
+// names no sender (the vote packet's player-to-aid map is the host's, which every game echoes), so
+// each puppet shows as one more player with the template's Mii, racer and vote. Puppets count in
+// no total: the fake players themselves (the tool member) do, and race as before.
 
 constexpr uint8_t kNoMember = 0xFF;
 constexpr uint8_t kSearchTool = 1;  // SearchBody.flags: a test tool's fake member
+constexpr uint8_t kSearchShowFakes = 2;  // with kSearchTool: puppets show its fake players in the views
 
 struct Member {
     sockaddr_in address{};
     uint8_t players = 1;
     bool tool = false;
+    bool puppet = false;           // a visible fake (see above): no game, no address
+    uint8_t owner = 0xFF;          // a puppet's tool member
     uint32_t vr = 0;  // the Search's, then each Ping's
     std::string name;
     Clock::time_point heard{};
@@ -208,19 +220,28 @@ struct LobbyGroup {
     std::vector<std::unique_ptr<Member>> members = std::vector<std::unique_ptr<Member>>(kMaxMembers);
     uint32_t Players() const {
         uint32_t total = 0;
-        for (const auto& m : members) total += m ? m->players : 0;
+        for (const auto& m : members) total += m && !m->puppet ? m->players : 0;
         return total;
     }
     uint32_t Count() const {
         uint32_t count = 0;
-        for (const auto& m : members) count += m ? 1 : 0;
+        for (const auto& m : members) count += m && !m->puppet ? 1 : 0;
         return count;
     }
     bool Empty() const { return Count() == 0; }
     bool HasGame() const {
         for (const auto& m : members)
-            if (m && !m->tool) return true;
+            if (m && !m->tool && !m->puppet) return true;
         return false;
+    }
+    // A real game's member (not a test tool's, not a puppet).
+    bool Game(size_t i) const { return i < members.size() && members[i] && !members[i]->tool && !members[i]->puppet; }
+    bool Puppet(size_t i) const { return i < members.size() && members[i] && members[i]->puppet; }
+    // The game whose packets the puppets copy: the earliest game that isn't the host.
+    uint8_t Template() const {
+        for (size_t i = 0; i < members.size(); ++i)
+            if (Game(i) && i != host) return uint8_t(i);
+        return 0xFF;
     }
 };
 
@@ -309,7 +330,7 @@ private:
             }
             return;
         case LobbyKind::Packet:
-            if (known && !group->members[member]->tool) Forward(*group, member, header.aid, data, size);
+            if (known && group->Game(member)) Forward(*group, member, header.aid, data, size);
             return;
         case LobbyKind::Leave:
             if (known) Remove(*group, member, "left");
@@ -459,7 +480,7 @@ private:
         if (aid >= kMaxAids) return;
         const Member& sender = *g.members[from];
         const uint8_t to = sender.view[aid];
-        if (to == kNoMember || to == from || !g.members[to]) return;
+        if (to == kNoMember || to == from || !g.Game(to)) return;  // a puppet's packets go nowhere
         std::vector<uint8_t> out(data, data + size);
         const auto deliver = [&](uint8_t receiver) {
             const Member& m = *g.members[receiver];
@@ -469,10 +490,19 @@ private:
             SendTo(socket_, out.data(), out.size(), m.address);
         };
         deliver(to);
+        if (from == g.Template()) {
+            // The puppets the receiver sees send it the same packet.
+            const Member& m = *g.members[to];
+            for (uint8_t a = 0; a < kMaxAids; ++a) {
+                if (!g.Puppet(m.view[a])) continue;
+                reinterpret_cast<LobbyHeader*>(out.data())->aid = a;
+                SendTo(socket_, out.data(), out.size(), m.address);
+            }
+        }
         if (to != CopiedFrom(g, from)) return;
         for (size_t i = 0; i < g.members.size(); ++i) {
             const uint8_t other = uint8_t(i);
-            if (other == from || other == to || !g.members[other] || g.members[other]->tool) continue;
+            if (other == from || other == to || !g.Game(other)) continue;
             if (sender.AidOf(other) != kNoAid) continue;  // the sender sends it its own
             deliver(other);
         }
@@ -482,9 +512,10 @@ private:
     // that drops out of a view frees its aid, a new one takes the lowest free aid.
     static void UpdateViews(LobbyGroup& g) {
         const uint32_t limit = ViewPlayers();
+        const uint8_t templateMember = g.Template();
         for (size_t i = 0; i < g.members.size(); ++i) {
+            if (!g.Game(i)) continue;
             Member* viewer = g.members[i].get();
-            if (!viewer || viewer->tool) continue;
             std::vector<bool> want(g.members.size(), false);
             uint32_t players = 0;
             const auto add = [&](size_t m) {
@@ -495,7 +526,12 @@ private:
             };
             add(i);
             add(g.host);
-            for (size_t m = 0; m < g.members.size(); ++m) add(m);
+            for (size_t m = 0; m < g.members.size(); ++m)
+                if (!g.Puppet(m)) add(m);
+            // Puppets last, for every game but the template (it sends their packets: none to itself).
+            if (i != templateMember && templateMember != kNoMember)
+                for (size_t m = 0; m < g.members.size(); ++m)
+                    if (g.Puppet(m)) add(m);
             for (uint8_t a = 0; a < kMaxAids; ++a)
                 if (viewer->view[a] != kNoMember && !want[viewer->view[a]]) viewer->view[a] = kNoMember;
             for (size_t m = 0; m < g.members.size(); ++m) {
@@ -512,7 +548,7 @@ private:
 
     static uint8_t FirstGame(const LobbyGroup& g) {
         for (size_t i = 0; i < g.members.size(); ++i)
-            if (g.members[i] && !g.members[i]->tool) return uint8_t(i);
+            if (g.Game(i)) return uint8_t(i);
         return kNoMember;
     }
 
@@ -583,6 +619,19 @@ private:
         member->heard = Clock::now();
         target->members[index] = std::move(member);
         ++g_servedMembers;
+        if (tool && (search.flags & kSearchShowFakes)) {
+            // Its fake players as puppets in the views (see above), at most a full view.
+            uint32_t made = 0;
+            for (uint8_t p = 0; p < kMaxMembers && made < std::min<uint32_t>(players, kMaxAids); ++p) {
+                if (target->members[p]) continue;
+                auto puppet = std::make_unique<Member>();
+                puppet->puppet = true;
+                puppet->owner = index;
+                puppet->name = "fake " + std::to_string(++made);
+                target->members[p] = std::move(puppet);
+            }
+            RT_LOGF("netplay", "lobby: %u puppet(s) show the fake players in the views\n", made);
+        }
         if (target->host == kNoMember) target->host = FirstGame(*target);
         if (!tool && !target->room) {
             target->build = search.build;
@@ -600,6 +649,8 @@ private:
         RT_LOGF("netplay", "lobby: member %u %s group %u\n", member, why, group.id);
         group.members[member].reset();
         --g_servedMembers;
+        for (auto& m : group.members)  // its puppets go with it
+            if (m && m->puppet && m->owner == member) m.reset();
         if (group.host == member) group.host = FirstGame(group);
         if (group.Empty()) {
             CloseRoom(group);
@@ -614,7 +665,7 @@ private:
         std::vector<std::pair<uint32_t, uint8_t>> quiet;
         for (auto& [id, g] : groups_)
             for (size_t i = 0; i < g.members.size(); ++i)
-                if (g.members[i] && now - g.members[i]->heard > kGone) quiet.emplace_back(id, uint8_t(i));
+                if (g.members[i] && !g.members[i]->puppet && now - g.members[i]->heard > kGone) quiet.emplace_back(id, uint8_t(i));
         for (auto [id, m] : quiet) {
             auto it = groups_.find(id);
             if (it != groups_.end() && it->second.members[m]) Remove(it->second, m, "timed out of");
@@ -628,18 +679,20 @@ private:
         base.hostRoomPort = group.roomPort;  // at the lobby's own address (hostAddress 0)
         base.totalPlayers = uint8_t(std::min<uint32_t>(group.Players(), 255));
         base.totalMembers = uint8_t(std::min<uint32_t>(group.Count(), 255));
+        const uint8_t templateMember = group.Template();
         for (size_t i = 0; i < group.members.size(); ++i) {
             const Member* m = group.members[i].get();
-            if (!m) continue;
+            if (!m || m->puppet) continue;
             GroupBody body = base;
             if (!m->tool) {
                 body.myAid = m->AidOf(uint8_t(i));
                 body.hostAid = group.host != kNoMember ? m->AidOf(group.host) : kNoAid;
                 for (uint8_t a = 0; a < kMaxAids; ++a) {
                     if (m->view[a] == kNoMember) continue;
+                    const Member& seen = *group.members[m->view[a]];
                     body.aids |= uint16_t(1u << a);
-                    body.players[a] = group.members[m->view[a]]->players;
-                    body.vr[a] = group.members[m->view[a]]->vr;
+                    body.players[a] = seen.players;
+                    body.vr[a] = seen.puppet && templateMember != kNoMember ? group.members[templateMember]->vr : seen.vr;
                 }
             }
             const auto out = Datagram(LobbyKind::Group, kNoAid, group.suspended ? 1 : 0, &body);
