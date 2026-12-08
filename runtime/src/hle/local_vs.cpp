@@ -11,6 +11,7 @@
 #include "hle/base_skins.h"
 #include "hle/mod_build.h"
 #include "hle/netplay.h"
+#include "hle/netplay_vr.h"
 #include "hle/splitscreen8.h"
 #include "memory.h"
 #include "runtime_config.h"
@@ -814,64 +815,57 @@ extern "C" void LocalVs_AdvanceRace_8052e770(CpuContext* ctx) {
 }
 REGISTER_NATIVE_WRAPPER_AS(0x8052E770, LocalVs_AdvanceRace_8052e770, "LocalVs_AdvanceRace_8052e770");
 
-// Worldwide (Netplay::VrRace): the race scores VR, as the game's online modes do in UpdatePoints. For
-// every other racer a racer gets RKSYS::Rating's win points (0x8052D118) when ahead of it and its loss
-// points (0x8052D1C0) when behind; the sum (floats, from the game's own start value at 0x8088FFA8) is
-// cut to an integer, the winner gains at least 1, and the VR stays 1..9999. The ratings are the menu
-// scenario players' own (+0xE4, VR at +0xE8), as the game's. Every game has the same VRs (the host's
-// Start) and places, so the same changes. The results pages show VR before, the change and VR after
-// (+0xD8, the "+N", +0xDA). Once per race: this function runs again from the results page.
+// Worldwide (Netplay::VrRace): the race scores VR, as the game's online modes do in UpdatePoints, but
+// past 9999 (netplay_vr.h, docs/mkw100/netplay.md "VR past 9999"): up to 1,000,000, Retro Rewind's
+// spline for every pair of racers (the stock pairwise functions 0x8052D118 / 0x8052D1C0 read the u16
+// Rating and stop at 9999), scaled past 12 racers by sqrt(11 / (racers - 1)). The winner gains at
+// least 1. Every game has the same VRs (the host's Start) and places, so the same changes. The
+// results pages show VR before, the change and VR after from the rows (u32: FillScore prints up to 7
+// digits); the menu scenario's u16 fields (+0xD8, +0xDA, the Rating at +0xE4 / +0xE8) get at most
+// 9999, as the stock code expects. Once per race: this function runs again from the results page.
 namespace {
 void ScoreVr(CpuContext* ctx, uint32_t menu, uint32_t rd, uint32_t info, std::vector<local_vs_detail::Entry>& rows) {
     using namespace local_vs_detail;
+    (void)ctx; (void)rd;
     static uint64_t scored = 0;
-    static std::vector<std::pair<uint16_t, int32_t>> result;  // VR before, change
+    static std::vector<std::pair<uint32_t, int32_t>> result;  // VR before, change
     // The room's race number: the scenario's stayed the same between the room's races (wfc15-vr).
     const uint64_t key = (uint64_t(info) << 32) | Netplay::RoomRace();
     if (key != scored || result.size() != rows.size()) {
         scored = key;
         result.assign(rows.size(), {0, 0});
+        std::vector<uint32_t> vrs(rows.size(), NetplayVr::kStartVr), places(rows.size(), 0);
         for (const Entry& e : rows) {
-            result[e.id].first = Netplay::RacerVr(e.id);
-            Memory::Write16(Player(menu, e.id) + 0xE8, result[e.id].first);
+            if (e.id >= rows.size()) continue;
+            vrs[e.id] = Netplay::RacerVr(e.id);
+            places[e.id] = e.place;
+            result[e.id].first = vrs[e.id];
         }
-        const CpuContext saved = *ctx;
-        const float start = Memory::ReadFloat32(0x8088FFA8);
-        for (const Entry& a : rows) {
-            float sum = start;
-            for (const Entry& b : rows) {
-                if (a.id == b.id || a.place == b.place || a.place == 0 || b.place == 0) continue;
-                *ctx = saved;
-                ctx->gpr[3] = Player(menu, a.id) + 0xE4;
-                ctx->gpr[4] = Player(menu, b.id) + 0xE4;
-                InvokeIndirectCpu(a.place < b.place ? 0x8052D118 : 0x8052D1C0, ctx);
-                sum += float(int32_t(int16_t(ctx->gpr[3] & 0xFFFF)));
-            }
-            int32_t change = int32_t(sum);
-            if (a.place == 1 && change < 1) change = 1;
-            result[a.id].second = change;
+        for (const Entry& e : rows) {
+            if (e.id < rows.size()) result[e.id].second = NetplayVr::Change(vrs, places, e.id);
         }
-        *ctx = saved;
         const uint32_t own = Netplay::LocalSlot();
         if (own < result.size()) {
             const auto& [before, change] = result[own];
-            Netplay::SetOwnVr(uint16_t(std::clamp<int32_t>(before + change, 1, 9999)));
+            Netplay::SetOwnVr(NetplayVr::Clamp(int64_t(before) + change));
         }
         for (const Entry& e : rows) {
-            if (!Netplay::IsRemoteHuman(e.id) && e.id != own) continue;
-            RT_LOGF("local-vs", "worldwide: racer %u place %u, VR %u -> %d (%+d)\n", e.id, e.place, result[e.id].first,
-                    std::clamp<int32_t>(result[e.id].first + result[e.id].second, 1, 9999), result[e.id].second);
+            if (e.id >= rows.size() || (!Netplay::IsRemoteHuman(e.id) && e.id != own)) continue;
+            RT_LOGF("local-vs", "worldwide: racer %u place %u, VR %u -> %u (%+d), %zu racers\n", e.id, e.place,
+                    result[e.id].first, NetplayVr::Clamp(int64_t(result[e.id].first) + result[e.id].second),
+                    result[e.id].second, rows.size());
         }
     }
     for (Entry& e : rows) {
+        if (e.id >= result.size()) continue;
         const auto& [before, change] = result[e.id];
-        const int32_t after = std::clamp<int32_t>(before + change, 1, 9999);
+        const uint32_t after = NetplayVr::Clamp(int64_t(before) + change);
         const uint32_t p = Player(menu, e.id);
-        Memory::Write16(p + 0xD8, before);
-        Memory::Write16(p + 0xDA, uint16_t(after));
-        Memory::Write16(p + 0xE8, uint16_t(after));
-        e.earned = uint32_t(after - int32_t(before));  // signed, as the "+N" message (1315) shows it
-        e.total = uint32_t(after);
+        Memory::Write16(p + 0xD8, NetplayVr::LicenceVr(before));
+        Memory::Write16(p + 0xDA, NetplayVr::LicenceVr(after));
+        Memory::Write16(p + 0xE8, NetplayVr::LicenceVr(after));
+        e.earned = uint32_t(int32_t(after) - int32_t(before));  // signed, as the "+N" message (1315) shows it
+        e.total = after;
     }
 }
 } // namespace

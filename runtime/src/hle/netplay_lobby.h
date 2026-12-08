@@ -58,6 +58,7 @@ struct Group {
     uint16_t hostRoomPort = 0;  // the race room's UDP port (0: none yet)
     uint8_t totalPlayers = 0;   // the whole group's players, past this game's view
     uint8_t totalMembers = 0;   // the whole group's games (and test tools' fake members)
+    uint32_t vr[kMaxAids] = {};  // each aid's VR as its game last told the lobby (0: none)
 };
 struct Packet {
     uint8_t aid;  // the sender
@@ -68,6 +69,8 @@ struct Packet {
 // Mode FriendHost opens a new friend room (this game hosts it); FriendJoin joins friend room `group`.
 void Search(const std::string& host, uint16_t port, Mode mode, uint8_t localPlayers, uint64_t build, uint64_t pack,
             const std::string& name, uint32_t group = 0);
+// This game's VR, sent with the search and every ping (the others' stock VR page shows it).
+void SetVr(uint32_t vr);
 // Leaves the group (and the search).
 void Leave();
 // No new members for the group (the host's vote started), or again.

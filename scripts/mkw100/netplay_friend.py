@@ -16,7 +16,7 @@ import struct
 import sys
 import time
 
-LOBBY_MAGIC, LOBBY_VERSION = 0x4C574B4D, 4
+LOBBY_MAGIC, LOBBY_VERSION = 0x4C574B4D, 5
 LOBBY_HEADER = struct.Struct("<IBBBB")  # magic, version, kind, aid, flags
 L_PRESENCE, L_FRIENDS, L_FRIEND_MII = 8, 9, 10
 MII_BYTES = 0x4C

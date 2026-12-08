@@ -108,7 +108,7 @@ struct Delayed {
 struct Member {
     std::array<char, kNameBytes> name{};
     uint8_t character = kNoChoice, vehicle = kNoChoice;
-    uint16_t vr = 0;  // the Join's (0: none)
+    uint32_t vr = 0;  // the Join's (0: none)
     bool tool = false;
 };
 
@@ -556,18 +556,18 @@ private:
         body.humans = uint16_t(humans);
         body.textLength = uint16_t(text);
         body.seriesLength = uint16_t(series);
-        start_.assign(sizeof(Header) + sizeof(body) + text + humans * 4 + series, 0);
+        start_.assign(sizeof(Header) + sizeof(body) + text + humans * 6 + series, 0);
         std::memcpy(start_.data() + sizeof(Header), &body, sizeof(body));
         std::memcpy(start_.data() + sizeof(Header) + sizeof(body), data + sizeof(Header) + sizeof(body), text);
         for (uint32_t slot = 0; slot < humans; ++slot) {
             start_[sizeof(Header) + sizeof(body) + text + slot * 2] = members_[slot].character;
             start_[sizeof(Header) + sizeof(body) + text + slot * 2 + 1] = members_[slot].vehicle;
-            start_[sizeof(Header) + sizeof(body) + text + humans * 2 + slot * 2] = uint8_t(members_[slot].vr);
-            start_[sizeof(Header) + sizeof(body) + text + humans * 2 + slot * 2 + 1] = uint8_t(members_[slot].vr >> 8);
+            for (uint32_t b = 0; b < 4; ++b)
+                start_[sizeof(Header) + sizeof(body) + text + humans * 2 + slot * 4 + b] = uint8_t(members_[slot].vr >> (8 * b));
         }
         if (series) {
             const std::vector<uint8_t> moved = RemapSeries(data + sizeof(Header) + sizeof(body) + text, series, fromOld, lastRaceHumans_);
-            std::memcpy(start_.data() + sizeof(Header) + sizeof(body) + text + humans * 4, moved.data(), series);
+            std::memcpy(start_.data() + sizeof(Header) + sizeof(body) + text + humans * 6, moved.data(), series);
         }
         humans_ = humans;
         lastRaceHumans_ = humans;

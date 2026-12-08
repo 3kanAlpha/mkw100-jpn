@@ -432,6 +432,89 @@ the same input reaches both clients.
    shows whether different CPUs keep the same race.
 6. Countdown sync (start boosts), Wii Remote input.
 
+## VR past 9999 (design, 07.12.2026)
+
+Worldwide VR goes up to 1,000,000, as in Retro Rewind, so big rooms (13-255 racers) can give and
+keep more VR. Code: `runtime/src/hle/netplay_vr.h` (the formula, the file), `netplay.cpp`
+(own VR, Start), `local_vs.cpp` (`ScoreVr`), `netplay_lobby.cpp` (lobby v5), `netplay_wfc.cpp` (the
+stock pages).
+
+**How Retro Rewind does it** (rr-pulsar `PulsarEngine/Network/Rating`, GPL-3.0, read 07.12.2026):
+- Storage: its own file `RRRating.pul` in the mod folder, 100 entries of (profile id, VR, BR), keyed
+  by the licence's WFC profile id. The licence's u16 `Rating` (+0x9018) holds VR / 100 in memory;
+  when the save is written it gets the original stock value back, so the save stays a stock one. A
+  profile without an entry starts at its licence's stock VR, 1:1 (5000 stays 5000). The server
+  keeps a copy too (`wl:mkw_vrbr` reports, a download at login).
+- Wire: the stock USER/SELECT packets carry VR / 100 (`sumPoints`), and the SELECT packet's
+  `decimalVR` the last two digits; each game adds them back up.
+- Display: the VR page (`FillVRControl`, 0x8064AB08), the WFC records (0x8085FC0C) and the
+  Worldwide results (`WWLeaderboardFillRows`, 0x8085CE8C) print the full number as text
+  (`swprintf "%d"` into the stock text boxes), with an animation of its own for the count.
+- Scaling: per opponent beaten 1..24 VR, per opponent lost to 0..-19, from a cubic B-spline over
+  the stock curve's control points {0, 1, 8, 50, 125}, stretched for the 1,000,000 range
+  (bias 749,900, scale 0.0000020004; a loss weighs the VR gap 16 times). Gains fall above
+  150,000 VR (to a tenth at 850,000); losses shrink below 15,000 VR (a 7.5th at 0); one race takes at
+  most 50 (at 15,000 VR) up to 209 (from 50,000); changes between -1.01 and 0 count as 0; a server
+  multiplier (weekends) and a regional damping on top. Equal VRs: +17.8 per opponent beaten,
+  -17.8 per opponent lost to. The change is cut to an integer only after the whole race.
+
+**MKW100's version:**
+- **Storage:** `<nand_root>/mkw100/online_vr.txt`, one line a licence: `licence=N profile=P vr=V`
+  (text, so a player can read or fix it; written to a temporary file and renamed). It sits next to
+  the save, so a copied NAND folder (a test stage, play-rr's own save) takes its VR along. The
+  profile id is the licence's DWC one (+0x8FB8 +0x1C, which the F1 login gives every licence); a
+  line of another profile id is a deleted and remade licence in that slot, which starts again. The
+  licence's u16 keeps min(VR, 9999): the save stays a stock one, older builds read a valid VR, and
+  every stock place that clamps VR to 1..9999 (0x8064F6DA and the leaderboards) still sees a value
+  it expects. Not RR's VR / 100: that would show 50 for 5000 on every page not patched.
+- **Existing VR:** a licence without a line starts at its stock VR, 1:1 (0 or out of range: 5000),
+  so nobody loses or gains anything by updating. The first Worldwide race writes its line.
+- **Wire:** netplay protocol 6. `JoinBody.vr` is u32 (the struct stays 40 bytes: a u16 reserved
+  before it), and Start appends each human's VR as u32 (6 bytes a human with the racer choice).
+  Lobby version 5 (4 on the branch before the merge; friend rooms took 4): `SearchBody.vr` (its
+  last 4 bytes, after the friend room's `group`), a `PingBody` with the VR on every game-thread
+  ping (it changes after each race), and `GroupBody.vr[12]`, each aid's VR in the receiver's view.
+  Every game and the server (`runtime/netplay-server`, `Host-OnlineServer.cmd` rebuilds it) need
+  the same build; an older one is refused by the version check (as with every protocol bump), and
+  the build hash keeps different builds out of each other's groups anyway.
+- **Display:** the results pages (`local_vs.cpp` `FillRaceRow`) already pass u32 to `FillScore`
+  (0x807F56D4), which prints with message 1314 (an integer) into `total_score`, an 11-character text
+  box in `position_12players.brlyt` (Race.szs): 7 digits fit, and `FillScoreDiff`'s count works on
+  floats (exact up to 16,777,216). So only the u16 truncation went. The VR page (page 0x91) and the
+  WFC records get a native wrapper each that writes the full number after the stock fill
+  (`point_2` / `point_sha_2` with message 5105; `score` with 0x2052): this game's own VR, the
+  others' from the lobby's `GroupBody.vr`. Rows the lobby has no VR for keep the stock number.
+- **Scaling with racer count:** RR's per-pair spline in VR units, summed over every other racer,
+  then times sqrt(11 / (racers - 1)) past 12 racers, and the loss cap divided by the same factor.
+  A bigger room gives and takes more than a 12-racer one, but not in proportion to its size
+  (otherwise the last of 255 would lose 4,500 a race):
+
+  | everyone at | racers | 1st | middle | last |
+  |---|---|---|---|---|
+  | 5,000 | 12 / 24 / 100 / 255 | +196 / +283 / +589 / +943 | -4 / -3 / -2 / 0 | -5 / -7 / -14 / -22 |
+  | 60,000 | 12 / 24 / 100 / 255 | +196 / +283 / +589 / +943 | -18 / -13 / -6 / 0 | -197 / -284 / -590 / -944 |
+  | 600,000 | 12 / 24 / 100 / 255 | +82 / +119 / +248 / +397 | -70 / -91 / -175 / -273 | -197 / -284 / -590 / -944 |
+
+  CPUs still count as 5000 (decided 04.12): one human at 200,000 among 23 CPUs gets +123 for a win
+  and -303 for last. Kept from MKW100: the winner gains at least 1. Left out: RR's server
+  multiplier and regional damping. Changed: RR's loss cap goes above 0 below about 4,000 VR (a last
+  place there would gain); MKW100 stops it at 0, so a loser there loses nothing.
+- **Determinism:** the formula is native float code, the same on every game of one build; every
+  game has the same VRs (the host's Start) and places, so the same changes for everyone (the
+  results show every racer's).
+
+Tests (07.12.2026, branch vr-expanded): the formula alone against a Python model (every table value,
+the 1 / 1,000,000 ends, no place); the server builds with lobby v4 (v5 after the merge). vr-a-wfc (Worldwide through the
+stock pages, 2 games, 24 racers; g0 keeps its save's 5000, g1 starts at 250,000 with the test switch
+`MKW100_NETPLAY_TEST_VR`): the VR page showed 5000 and 250000 on both games, then each race's new
+values; 3 races, the same changes on both games (g1: -251, -285, -303 for 21st, 23rd, 24th; g0:
+-7 each), `online_vr.txt` written on both (4979 and 249161), races agree. At 8 racers nothing
+changes: a `e3cd9bc633793b17`, cd `18cd88d952fb4da2`, lobby `2652a4555bd5254b`, room3 the same on
+all three. Not yet play-tested: how the 6-digit numbers look on the VR page and the results.
+
+Not done: the friend rooms have no VR (as stock); RR's server-side copy and leaderboard (MKW100's
+server could keep one later); BR (battle) is still stock.
+
 ## Plan: the game's own online menus (from 03.12.2026)
 
 Goal: the main menu's Nintendo WFC button leads through the game's own pages (Worldwide, Regional,
