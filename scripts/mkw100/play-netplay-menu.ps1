@@ -43,7 +43,8 @@
 #               but the pages show no one past the room's view of 12 players. With -Bot friend-join:
 #               they join your friend room once you open it.
 # -ShowFakes (with -FakePlayers): the fake players also show in your menus (the globe, the vote,
-#               the friend room page), as many as fit the 12-player view, each a copy of the bot
+#               the friend room page), as many as fit the 12-player view, each a copy of the bot;
+#               in a friend room up to 12 more fill the bubbles' second row (-FakePlayers 22)
 #               (its Mii, racer and vote): a full room's look on one PC. The lobby makes them from
 #               the bot's room packets (netplay_lobby.cpp, puppets), so your game must host: not
 #               with friend-host.
@@ -69,7 +70,7 @@ param(
     [ValidateRange(2, 255)][int]$Players = 12,
     [switch]$OnlinePages,
     # Fake players in the window's Worldwide room (a worldwide bot) or friend room (friend-join).
-    [ValidateRange(0, 21)][int]$FakePlayers = 0,
+    [ValidateRange(0, 22)][int]$FakePlayers = 0,
     # The fake players show in the menus too (see above).
     [switch]$ShowFakes,
     # An online server (HOST:PORT) instead of a bot's own lobby.
