@@ -392,6 +392,8 @@ refuses to start while a game is running.
 | 07.12.2026 | Friend battles: f7-balloon, -balloon2, -balloon3 (a whole GP), f7-coin, f7-vs, f1/a/room3 regressions | Balloon and Coin from the friend room's Start go through their own votes (0x62, 0x63) into the lockstep race as battles, GPs of 4 rounds, then the room page. f7-balloon found a battle's results "next" (0x4C) taken for Quit; f7-balloon2 found the menus' battle set ending after 2 team wins (0x38): it asks for 4 now. Coin: one round's totals differed on the joiner's results page (after the battle; the next round uses the host's). No relay change. a `e3cd9bc633793b17` unchanged; room3 the same 2 races on all 3 games |
 | 07.12.2026 | Friend team VS: f8-team, f8-team3 (a whole GP), f1/a/room3 regressions | Team VS from the friend room's Start goes through its vote (0x61) into the lockstep race in the game's team mode (section 0x24), GPs of 4, then the room page; same totals on both games, agree. No relay change. a `e3cd9bc633793b17` unchanged; room3 the same 2 races on all 3 games |
 | 07.12.2026 | Friend room racer count: f9-a..f (input), f9-g, f1/a/room3 regressions | The host's room page help bar shows "Racers: N (Left / Right)"; D-pad Left/Right (read from the GameCube pad state in `pad.cpp`: the online pages' controller holder 0 is not set up) changes it from the players (min 2) to 100. f9-g: 12 → 16 with 4 Right presses, raced 16 on both games, agree. f1 hash `FD03C7660ED2FD2C` kept; a `e3cd9bc633793b17`; room3 the same 2 races on all 3 games |
+| 08.12.2026 | Coin battle desync: coin-a..k, f10-coin, f1/a/room3 regressions | f7-coin's totals came from a desync (relay "DESYNC" at frame 3840). Two per-view inputs into the race: driver animations drew from the shared Raceinfo Random (now their own generator in netplay), and a coin respawns only out of every screen's view (ClipInfo at 0x80881E5C: now always out of view in netplay). coin-j/coin-k whole battles "SAME RACE", traces identical; f10-coin GP totals equal. f1 kept (`73A87230706C7BEF`); a `e3cd9bc633793b17`; room3 same races |
+| 08.12.2026 | Room page past 12: f10-room2, f1/a/room3 regressions | The room page's help bar shows the whole room's players past 12 for every game (host: "Players: 13   Racers: 16 (Left / Right)", joiner: "Players: 13 (12 on this page)"). 2 races of 16 (13 humans, joiner slot 12), agree. f1 kept (`CCDAFE0A0939547E`); a `e3cd9bc633793b17`; room3 same races |
 
 3-4 headless clients on one PC are slow (about 7 race frames/s here, 14.8 GB RAM and an integrated
 GPU: every client draws a 3-4 player split screen). `run-netplay.ps1 -Laps 1 -Render30 -FinishAt 4200`
@@ -836,7 +838,8 @@ Steps, each with a headless test and a play-test:
        own totals page can show other numbers. f7-vs: VS friend GP unchanged. f1 code and friend
        kept (the first try crashed at startup in func_800060A4, before any online code; rerun
        passed); a `e3cd9bc633793b17`; room3 the same 2 races on all 3 games.
-     - **Not yet:** a coin battle's last totals page from the host's numbers.
+     - **Not yet:** a coin battle's last totals page from the host's numbers. (08.12.2026: the
+       different totals were a desync in the race, now fixed: "Coin battles in sync" below.)
    - **Friend team VS (07.12.2026):** the host's Start, then Team VS, goes through its vote (section
      0x61) into the room's lockstep race in the game's own red/blue team mode (`--race-teams`, section
      0x24 with its team standings page), GPs of 4 as VS. The results' "next" is VS's 0x4B, the GP's
@@ -867,6 +870,55 @@ Steps, each with a headless test and a play-test:
        checks agree. (f9-d crashed at startup in func_800060A4 again, before any online code; the
        rerun passed.) f1 code and friend kept (`FD03C7660ED2FD2C` after both runs); a
        `e3cd9bc633793b17`; room3 the same 2 races on all 3 games.
+   - **Coin battles in sync (08.12.2026, `netplay.cpp`):** f7-coin's different totals were a desync:
+     its relay logged "DESYNC" at race frame 3840 (and 3720 in round 2), missed then because the
+     friend GP went on. Its inputs were the same on both games to the race's end (coin-a's input
+     trace); with every game showing racer 0 (test switch `MKW100_NETPLAY_TEST_HOST_VIEW=1`) the
+     battle stayed in sync (coin-b), with each game showing its own racer it desynced at the same
+     frame every run (coin-c, 4920). Two things in the race read what this game's screen shows:
+     - **Driver animations drew from the race's shared Random.** `DriverController::Update`
+       (0x807CB360, the call returning to 0x807CB888) and the controller code at 0x807C6A44 (returning
+       to 0x807C6BB0) pick animations with `Random::NextLimited` on the Raceinfo random, the one the
+       coin manager's coin spawns draw from too; their draws differ per view (coin-d: the joiner made
+       one more at frame 1158), so every later coin spawn moved on one game. In netplay races those
+       two calls get a generator of the game's own (`NetplayPresentationDraw`).
+     - **A coin respawns only out of every screen's view.** The coin manager (0x80881994) asks the
+       coin for its ClipInfo (`Object::GetClipInfo` 0x8067DA54, returning to 0x80881E5C) and respawns it
+       only when all four per-screen bytes at +0x20 say clipped: the renderer's culling for this
+       game's camera (coin-h: the coin manager's object was the same on both games through frame 5390,
+       not at 5391; coin-i: the same pickups on both). In netplay races that spot counts as out of
+       view: coins respawn on their timer alone.
+     - **The desync check is blind in battles:** it hashes place, lap, completion and state flags,
+       and a battle has no completion, so karts can be apart until a score changes. The race trace
+       (`MKW100_TEST_TRACE_EVERY`) now prints the battle score and each kart's x/z bits.
+     - **More objects read their ClipInfo the same way** (59 functions: item box lines, cannons,
+       Poihana, falling objects, ...; most for effects). None desynced a test so far; a course that
+       does would need the same treatment at that call.
+     - **Diagnostics added:** `MKW100_NETPLAY_TEST_RNG_LOG=FROM:TO` (every `Random::Next` /
+       `NextLimited` with caller and result; scratchpad `rngdiff.py` finds the first shared draw that
+       differs), `MKW100_NETPLAY_TEST_DUMP=GLOBAL:SIZE:FROM:TO` (an object's changed 64-byte blocks per
+       frame), `MKW100_NETPLAY_TEST_HOST_VIEW=1`.
+     - **Tests:** coin-j (arena 0x20) and coin-k (0x24), 2 games through the relay, whole battles:
+       "SAME RACE", every check agrees, coin-j's trace (scores and kart positions every 30 frames)
+       identical on both. f10-coin (friend room coin GP, 2 rounds): the same totals on both games after
+       each round, no desync. f1 code and friend kept (`73A87230706C7BEF` after both runs); a
+       `e3cd9bc633793b17` unchanged; room3 the same 2 races on all 3 games.
+   - **The room page past 12 (08.12.2026, `netplay_wfc.cpp`):** the page's roster has 12 places (this
+     game's view of the room, `netplay_lobby.cpp`), so a room of more players also shows its whole count
+     in the help bar, for every game: the host's "Players: 37   Racers: 40  (Left / Right)", a joiner's
+     "Players: 37  (12 on this page)"; up to 12 players the host's shows the racers alone and a
+     joiner's the stock help (`RoomHelpText`, refreshed from the page's AfterControlUpdate when it
+     changes). f10-room2 (11 hub fakes + 2 games, the host waiting for 13 with `-StartPlayers 13`):
+     the host's help bar "Racers: 16", then "Players: 13   Racers: 16" when the joiner came; the
+     joiner's "Players: 13  (12 on this page)"; 2 races of 16 racers (13 humans, the joiner at slot
+     12), 4 checks agree. f1 kept (`CCDAFE0A0939547E` after both runs); a `e3cd9bc633793b17`; room3
+     the same 2 races on all 3 games.
+   - **Checked, no change (08.12.2026):** the host leaving when every joiner left (f6-b) is the
+     stock game: alone in the vote, it shows its waiting page (0x50) and then a message (page 0x51)
+     and goes back to the menus. A GP awards page: the stock online friend room has none either (the
+     4th race's totals, then the room). Received Miis are saved: the licence save the received Mii
+     asks for stores it with the friend (f10-room's joiner's rksys.dat holds the host's Mii in its
+     friend 0 data, as f9-g's did).
 
 Play-tested (04.12.2026, ww-play-a, `play-netplay-menu.ps1 -Windows 1 -Bot worldwide`): the bot
 joined the user's Worldwide room and both voted. In the stock race section 0x68 MKW100's racer count
