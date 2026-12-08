@@ -131,7 +131,9 @@ for ($slot = 0; $slot -lt $Clients; ++$slot) {
         New-Item -ItemType HardLink -Path (Join-Path $dir $_.Name) -Target $_.FullName | Out-Null
     }
     foreach ($folder in @('mkw100_assets', 'rank_icons')) {
-        $source = Join-Path $Stage $folder
+        # The build's own position icons (the 0.9.4 stage's rank030..032.tpl are damaged).
+        $built = Join-Path (Split-Path (Resolve-Path $Exe).Path) $folder
+        $source = if ($folder -eq 'rank_icons' -and (Test-Path $built)) { $built } else { Join-Path $Stage $folder }
         if (Test-Path $source) { New-Item -ItemType Junction -Path (Join-Path $dir $folder) -Target $source | Out-Null }
     }
     Set-Content -LiteralPath (Join-Path $dir 'portable.txt') -Value '1' -Encoding ascii

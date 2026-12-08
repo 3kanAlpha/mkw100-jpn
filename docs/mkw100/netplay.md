@@ -938,8 +938,10 @@ Steps, each with a headless test and a play-test:
    - **The host's racer count on the room page (07.12.2026, `netplay_wfc.cpp`, `input/pad.cpp`):**
      the friend room page (page 0x9D) has a help bar at the bottom (CtrlMenuInstructionText at
      page+0xC40, `SetMessage` 0x807E9A38, filled with BMG 4370/4372/4374/4375 as its buttons are
-     selected). For the room's host it shows "Racers: N  (Left / Right)" instead (a
-     `CustomMessages::LabelBmg` label, slot 31, in BMG 4372's font), and D-pad Left/Right changes N
+     selected). For the room's host it shows "Racers: N  (L / R)" instead (a
+     `CustomMessages::LabelBmg` label, slot 31, in BMG 4372's font), and the L/R shoulder buttons
+     change N (D-pad Left/Right until 09.12, which the play-test found clashes with moving through
+     the page's buttons)
      (held, it repeats after 18 frames, every 3) from the room's players (at least 2) to 100:
      `LocalVs::SetDesiredCount`, the setting the VS rules page's Racers row and F10 > Local VS edit,
      which the host's Start takes (`FriendRoomRacers`). Joiners keep the stock help text.
@@ -1005,7 +1007,7 @@ Steps, each with a headless test and a play-test:
        `e3cd9bc633793b17` unchanged; room3 the same 2 races on all 3 games.
    - **The room page past 12 (08.12.2026, `netplay_wfc.cpp`):** the page's roster has 12 places (this
      game's view of the room, `netplay_lobby.cpp`), so a room of more players also shows its whole count
-     in the help bar, for every game: the host's "Players: 37   Racers: 40  (Left / Right)", a joiner's
+     in the help bar, for every game: the host's "Players: 37   Racers: 40  (L / R)", a joiner's
      "Players: 37  (12 on this page)"; up to 12 players the host's shows the racers alone and a
      joiner's the stock help (`RoomHelpText`, refreshed from the page's AfterControlUpdate when it
      changes). f10-room2 (11 hub fakes + 2 games, the host waiting for 13 with `-StartPlayers 13`):

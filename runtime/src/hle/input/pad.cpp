@@ -134,18 +134,19 @@ extern "C" uint32_t PAD__Read_HLE(uint32_t statusPtr)
         }
         if (wfcTest > 0) statuses[0].button |= PAD_BUTTON_A;
         if (const int direction = Netplay::WfcTestPadDirection(); direction != 0) {
-            statuses[0].button |= direction > 0 ? PAD_BUTTON_RIGHT : PAD_BUTTON_LEFT;
+            statuses[0].button |= direction > 0 ? PAD_TRIGGER_R : PAD_TRIGGER_L;
         }
     }
     {
-        // The friend room page's racer count reads the D-pad here (netplay_wfc.cpp).
+        // The friend room page's racer count reads the L/R shoulder buttons here (netplay_wfc.cpp):
+        // the D-pad moves through the page's buttons.
         bool left = false, right = false;
         for (const PADStatus& status : statuses) {
             if (status.err != PAD_ERR_NONE) continue;
-            left = left || (status.button & PAD_BUTTON_LEFT) != 0;
-            right = right || (status.button & PAD_BUTTON_RIGHT) != 0;
+            left = left || (status.button & PAD_TRIGGER_L) != 0;
+            right = right || (status.button & PAD_TRIGGER_R) != 0;
         }
-        Netplay::NoteMenuDpad(left, right);
+        Netplay::NoteMenuShoulders(left, right);
     }
     // DIAG MKW100_TEST_MENU_PRESS=<reads>: pad 0 presses A for 6 reads every <reads> reads (from
     // read 600), walking the menus with their default choices.

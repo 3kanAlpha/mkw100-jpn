@@ -183,5 +183,5 @@ void WfcPageActivated(CpuContext* ctx, uint32_t page);
 // character, kart, drift, cup and course pages of the online pages (their default choices).
 int WfcTestPad();
 int WfcTestPadDirection();  // test: pad 0 holds D-pad Right (1) or Left (-1) on the friend room page
-void NoteMenuDpad(bool left, bool right);  // pad.cpp, every read: the D-pad of any GameCube port
+void NoteMenuShoulders(bool l, bool r);  // pad.cpp, every read: L/R of any GameCube port
 } // namespace Netplay

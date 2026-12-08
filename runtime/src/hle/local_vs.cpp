@@ -1228,7 +1228,7 @@ REGISTER_NATIVE_WRAPPER_AS(0x8054FC44, LocalVs_CupUnlocked_8054fc44, "LocalVs_Cu
 // (rank_icons.cpp) when rank_icons/ is installed; otherwise the overlay draws the number. The
 // overlay never reads guest objects that may be destroyed.
 namespace {
-// Player 0's kart position (Kart::Manager players[0] -> pointers -> body +0x90 holder -> physics,
+// This game's kart position (Kart::Manager players[own racer] -> pointers -> body +0x90 holder -> physics,
 // position at +0x68; as auto_driver.cpp reads it).
 bool LocalVsKartPosition(float& x, float& y, float& z) {
     const auto ram = [](uint32_t a) { return (a >= 0x80000000u && a < 0x81800000u) || (a >= 0x90000000u && a < 0x98000000u); };
@@ -1236,7 +1236,7 @@ bool LocalVsKartPosition(float& x, float& y, float& z) {
     if (!ram(manager)) return false;
     const uint32_t players = Memory::Read32(manager + 0x20);
     if (!ram(players)) return false;
-    const uint32_t kart = Memory::Read32(players);
+    const uint32_t kart = Memory::Read32(players + 4 * local_vs_detail::OwnRacer());  // this game's racer
     if (!ram(kart)) return false;
     const uint32_t pointers = Memory::Read32(kart);
     if (!ram(pointers)) return false;
@@ -1371,7 +1371,8 @@ void PollFinishNow(CpuContext* ctx) {
 extern "C" void LocalVs_Rank_807f4a08(CpuContext* ctx) {
     const uint32_t self=ctx->gpr[3];
     MKW_GUEST_NEXT(807F4A08)(ctx);
-    if (Memory::Read32(self+0x19C)==0) LocalVsSampleSpeed();  // any race, player 0's counter
+    // Any race, the first local player's counter (netplay: this game's own racer, not always racer 0).
+    if (Memory::Read32(self+0x19C)==local_vs_detail::OwnRacer()) LocalVsSampleSpeed();
     if (!local_vs_detail::ExpandedOffline()) return;
     const uint32_t id=Memory::Read32(self+0x19C);  // the counter's racer (each split-screen player)
     const uint32_t info=Memory::Read32(MKW_GADDR(809BD730));
@@ -1380,12 +1381,9 @@ extern "C" void LocalVs_Rank_807f4a08(CpuContext* ctx) {
     const uint32_t rank=Memory::Read8(player+0x20);
     if (!rank || rank>local_vs_detail::RaceCount()) return;
     const bool icon=RankIcons::Show(ctx,self,rank);
-    if (id!=0) {  // other local players: the icon, or no counter (the overlay draws player 1's only)
-        if (!icon) Memory::Write8(self+0x80,1);
-        return;
-    }
+    // No icon: Show hid the counter, and the overlay draws player 1's number.
+    if (id!=local_vs_detail::OwnRacer()) return;  // other local players: the icon, or no counter
     local_vs_detail::hudIcons=icon;
-    if (!icon) Memory::Write8(self+0x80,1);  // no icon: hide the counter, the overlay draws the number
     local_vs_detail::hudRank=rank | (local_vs_detail::RaceCount()<<8);
     local_vs_detail::hudTime=local_vs_detail::NowMs();
 }

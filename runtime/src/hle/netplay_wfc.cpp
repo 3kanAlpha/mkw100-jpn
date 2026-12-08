@@ -722,24 +722,25 @@ void RaceRoomFrame(CpuContext* ctx, uint32_t section) {
 // Pages::FriendRoom (page 0x9D) has a help bar at the bottom, a CtrlMenuInstructionText at +0xC40,
 // which the page fills as its buttons are selected (OnActivate, OnButtonSelect 0x805D92A0: BMG 4370,
 // 4372, 4374, ...; CtrlMenuInstructionText::SetMessage 0x807E9A38). For the friend room's host it
-// shows the racer count instead ("Racers: 24 (Left / Right)"), and Left/Right changes it (held, it
+// shows the racer count instead ("Racers: 24 (L / R)"), and the L/R shoulder buttons change it (the
+// D-pad moves through the page's buttons; play-test 09.12) (held, it
 // repeats), from the room's players (at least 2) to 100: LocalVs::SetDesiredCount, the setting the
 // VS rules page's Racers row and F10 > Local VS edit too, which the host's Start takes
 // (FriendRoomRacers). The page's roster has 12 places (this game's view of the room, see
 // netplay_lobby.cpp); a room of more players shows its whole count there too, for every game
-// ("Players: 37   Racers: 40  (Left / Right)" for the host, "Players: 37 (12 on this page)" else).
+// ("Players: 37   Racers: 40  (L / R)" for the host, "Players: 37 (12 on this page)" else).
 constexpr uint32_t kFriendRoomHelp = 0xC40;
 constexpr uint32_t kRoomPageStockHelp = 4370;  // the page's first help text (OnActivate)
 constexpr uint32_t kRacersLabelSlot = 31;     // CustomMessages::LabelBmg
 constexpr uint32_t kRacersLabelFont = 4372;   // the Start button's help: a message the help bar reads
 std::string g_roomHelpShown;  // the text this game's help bar shows ("": the stock text). Game thread.
-uint32_t g_roomHeld = 0;       // frames Left/Right has been held
+uint32_t g_roomHeld = 0;       // frames L/R has been held
 int g_roomDirectionBefore = 0;
-std::atomic<int> g_padDirection{0};  // the D-pad's Left (-1) or Right (1) at the last pad read (Netplay::NoteMenuDpad)
-// Test (MKW100_NETPLAY_WFC_TEST_RACERS=N, N presses of Right, -N of Left, before the test's Start).
+std::atomic<int> g_padDirection{0};  // L (-1) or R (1) held at the last pad read (Netplay::NoteMenuShoulders)
+// Test (MKW100_NETPLAY_WFC_TEST_RACERS=N, N presses of R, -N of L, before the test's Start).
 int g_testRacersPresses = 0;
 bool g_testRacersRead = false;
-int g_testPadDirection = 0;    // pad 0 holds Right (1) or Left (-1) this frame
+int g_testPadDirection = 0;    // pad 0 holds R (1) or L (-1) this frame
 uint32_t g_testPadFrames = 0;
 
 bool InFriendRoom() {
@@ -764,7 +765,7 @@ std::string RoomHelpText() {
     const uint32_t players = NetplayLobby::Current().totalPlayers;
     const bool past12 = players > NetplayLobby::kMaxAids;
     if (FriendRoomHost()) {
-        const std::string racers = "Racers: " + std::to_string(RoomRacers()) + "  (Left / Right)";
+        const std::string racers = "Racers: " + std::to_string(RoomRacers()) + "  (L / R)";
         return past12 ? "Players: " + std::to_string(players) + "   " + racers : racers;
     }
     return past12 ? "Players: " + std::to_string(players) + "  (" + std::to_string(NetplayLobby::kMaxAids) + " on this page)" : "";
@@ -787,7 +788,7 @@ bool RoomRacersTestDone() {
     return g_testRacersPresses == 0 && g_testPadDirection == 0;
 }
 
-// The room page, every frame: the host's Left/Right, and the help bar when its text changed.
+// The room page, every frame: the host's L/R, and the help bar when its text changed.
 void RoomHelpRefresh(CpuContext* ctx, uint32_t page, uint32_t bmg) {
     const CpuContext saved = *ctx;
     ctx->gpr[3] = page + kFriendRoomHelp;
@@ -820,7 +821,7 @@ void RoomRacersFrame(CpuContext* ctx, uint32_t page) {
     // The pad as the menus get it (pad.cpp: every GameCube port after the bindings, so a PC
     // controller too): the section's controller holder for player 0 is not set up in the online
     // pages (GetControllerHolder(0) gives 0, and the input manager's first holder showed no actions
-    // for a held Right: f9-c, f9-f), so the room page reads the D-pad itself.
+    // for a held Right: f9-c, f9-f), so the room page reads L/R itself.
     int step = 0;
     {
         const int direction = g_padDirection.load();
@@ -839,7 +840,7 @@ void RoomRacersFrame(CpuContext* ctx, uint32_t page) {
         if (next != int(racers)) {
             LocalVs::SetDesiredCount(next);
             racers = RoomRacers();
-            RT_LOGF("netplay", "wfc: the friend room's racers: %u (the host's %s)\n", racers, step > 0 ? "Right" : "Left");
+            RT_LOGF("netplay", "wfc: the friend room's racers: %u (the host's %s)\n", racers, step > 0 ? "R" : "L");
         }
     }
     if (RoomHelpText() != g_roomHelpShown) RoomHelpRefresh(ctx, page, kRacersLabelFont);
@@ -1123,6 +1124,23 @@ void SaveFriendData(CpuContext* ctx) {
     RT_LOGF("netplay", "wfc: the licence's profile id and friend roster go into the save\n");
 }
 
+// The licence's friend list (the section's FriendList: 30 entries of 0x1D8 bytes, the friend code a u64
+// at +0, as FriendList::GetFriendIdx 0x805D2778 reads them) is what the friend pages show; DWC's roster
+// is what decides "?" or online (GetFriendSearchType). A code registered on the stock page landed in
+// the list but not in the roster (play-test 09.12: the bot on the list as "?", "0 friend(s) in the
+// roster" at the login), so a list entry whose roster slot is empty becomes that friend in the roster:
+// its profile id (a friend code's low 32 bits) with the buddy bit, as OpenHost wants.
+constexpr uint32_t kFriendListEntrySize = 0x1D8;    // FriendList (UI): FriendListEntry[30], the code at +0
+constexpr uint32_t kFriendListEntryFriend = 0x8;    // FriendListEntry: Friend (vtable first)
+
+// The section's friend list (FriendList at Section +0x404 in the online sections), or 0.
+uint32_t SectionFriendList() {
+    const uint32_t sectionMgr = Memory::Read32(kSectionMgr);
+    const uint32_t section = GuestRam(sectionMgr) ? Memory::Read32(sectionMgr) : 0;
+    const uint32_t list = GuestRam(section) ? Memory::Read32(section + kSectionFriendList) : 0;
+    return GuestRam(list) ? list : 0;
+}
+
 void OpenHostFriends() {
     const uint32_t controller = Controller();
     const uint32_t mgr = FriendMgr();
@@ -1130,8 +1148,22 @@ void OpenHostFriends() {
     const uint32_t state = Memory::Read32(controller + kControllerState);
     if (state != kStateIdle && state != kStateRoom) return;
     bool changed = false;
+    const uint32_t list = SectionFriendList();
     for (uint32_t i = 0; i < kFriendCount; ++i) {
         const uint32_t entry = mgr + kFriendMgrDwcFriends + i * kFriendDataSize;
+        if (list && FriendType(Memory::Read32(entry)) == 0) {
+            const uint32_t codeHigh = Memory::Read32(list + i * kFriendListEntrySize);
+            const uint32_t codeLow = Memory::Read32(list + i * kFriendListEntrySize + 4);
+            if (codeLow != 0) {  // a profile id is never 0
+                Memory::Write32(entry, (kFriendTypeProfile | kFriendBuddy) << 11);
+                Memory::Write32(entry + 4, codeLow);
+                Memory::Write32(entry + 8, 0);
+                RT_LOGF("netplay", "wfc: friend %u (%s, profile %u) was on the friend list but not in the "
+                        "roster; added (OpenHost)\n", i,
+                        FriendCodeText((uint64_t(codeHigh) << 32) | codeLow).c_str(), codeLow);
+                changed = true;
+            }
+        }
         const uint32_t idData = Memory::Read32(entry);
         const uint32_t type = FriendType(idData);
         if (type == kFriendTypeKey) {
@@ -1195,8 +1227,6 @@ bool g_presenceTaken = false;
 // CreateID (+0x16), read from the console's Mii database. False when the licence has none.
 constexpr uint32_t kLicenseMiiCreateId = 0x16;
 constexpr uint32_t kLicenseFriendData = 0x59D0;     // FriendData[30] (0x1C0 each): the friend list's
-constexpr uint32_t kFriendListEntrySize = 0x1D8;    // FriendList (UI): FriendListEntry[30]
-constexpr uint32_t kFriendListEntryFriend = 0x8;    // FriendListEntry: Friend (vtable first)
 constexpr uint32_t kFriendFlags = 0x18;             // Friend: u16 flags; 2: its data (Mii) is not here yet
 bool OwnMii(CpuContext* ctx, std::array<uint8_t, NetplayLobby::kMiiBytes>& mii) {
     const uint32_t license = CurrentLicense();
@@ -1214,14 +1244,6 @@ bool OwnMii(CpuContext* ctx, std::array<uint8_t, NetplayLobby::kMiiBytes>& mii) 
         for (uint32_t i = 0; i < mii.size(); ++i) mii[i] = Memory::Read8(dest + i);
     *ctx = saved;
     return ok;
-}
-
-// The section's friend list (FriendList at Section +0x404 in the online sections), or 0.
-uint32_t SectionFriendList() {
-    const uint32_t sectionMgr = Memory::Read32(kSectionMgr);
-    const uint32_t section = GuestRam(sectionMgr) ? Memory::Read32(sectionMgr) : 0;
-    const uint32_t list = GuestRam(section) ? Memory::Read32(section + 0x404) : 0;
-    return GuestRam(list) ? list : 0;
 }
 
 // A friend's Mii from the lobby into the friend list's entry, as FriendReceiver does with the data
@@ -1395,8 +1417,8 @@ int Netplay::WfcTestPadDirection() {
     return NetplayWfcImpl::g_testPadDirection;
 }
 
-void Netplay::NoteMenuDpad(bool left, bool right) {
-    NetplayWfcImpl::g_padDirection.store(right && !left ? 1 : left && !right ? -1 : 0);
+void Netplay::NoteMenuShoulders(bool l, bool r) {
+    NetplayWfcImpl::g_padDirection.store(r && !l ? 1 : l && !r ? -1 : 0);
 }
 
 // Pages::FriendRoom::AfterControlUpdate: the host's racer count (NetplayWfcImpl::RoomRacersFrame).
