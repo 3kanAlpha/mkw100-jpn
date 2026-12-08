@@ -394,6 +394,8 @@ refuses to start while a game is running.
 | 07.12.2026 | Friend room racer count: f9-a..f (input), f9-g, f1/a/room3 regressions | The host's room page help bar shows "Racers: N (Left / Right)"; D-pad Left/Right (read from the GameCube pad state in `pad.cpp`: the online pages' controller holder 0 is not set up) changes it from the players (min 2) to 100. f9-g: 12 → 16 with 4 Right presses, raced 16 on both games, agree. f1 hash `FD03C7660ED2FD2C` kept; a `e3cd9bc633793b17`; room3 the same 2 races on all 3 games |
 | 08.12.2026 | Coin battle desync: coin-a..k, f10-coin, f1/a/room3 regressions | f7-coin's totals came from a desync (relay "DESYNC" at frame 3840). Two per-view inputs into the race: driver animations drew from the shared Raceinfo Random (now their own generator in netplay), and a coin respawns only out of every screen's view (ClipInfo at 0x80881E5C: now always out of view in netplay). coin-j/coin-k whole battles "SAME RACE", traces identical; f10-coin GP totals equal. f1 kept (`73A87230706C7BEF`); a `e3cd9bc633793b17`; room3 same races |
 | 08.12.2026 | Room page past 12: f10-room2, f1/a/room3 regressions | The room page's help bar shows the whole room's players past 12 for every game (host: "Players: 13   Racers: 16 (Left / Right)", joiner: "Players: 13 (12 on this page)"). 2 races of 16 (13 humans, joiner slot 12), agree. f1 kept (`CCDAFE0A0939547E`); a `e3cd9bc633793b17`; room3 same races |
+| 08.12.2026 | VR past 9999 merged (053d358): vrm-ww, vrm-gp2, server smoke test, f1/a/room3 regressions | Lobby version 5 (both branches had taken 4); the GP series in Start now follows the u32 VRs (`humans * 6`). vrm-ww: both games at 250,000 VR, the same changes on both (-302 / -279), `online_vr.txt` written. vrm-gp2: 3 games, one leaves after race 1, points carry through 4 races on both games. The server alone: VR through the lobby, pack refusal, room reopened. a `e3cd9bc633793b17`; room3 same races |
+| 08.12.2026 | Every course and arena (sweep), sw-coin0x22, coin22-a/hv/rng/dump/clip* | All 32 courses and 20 arena rounds kept the same race but the coin battle on 0x22 (frame 2520). View-dependent (with every game showing racer 0: in sync); not the random draws or the coin manager; a ClipInfo caller: object class 0x808DC774. Now out of view in netplay; all 10 coin arenas, balloon 0x22, VS 0x08 / 0x1C in sync again; a `e3cd9bc633793b17`; room3 same races |
 
 3-4 headless clients on one PC are slow (about 7 race frames/s here, 14.8 GB RAM and an integrated
 GPU: every client draws a 3-4 player split screen). `run-netplay.ps1 -Laps 1 -Render30 -FinishAt 4200`
@@ -975,8 +977,23 @@ Steps, each with a headless test and a play-test:
        and a battle has no completion, so karts can be apart until a score changes. The race trace
        (`MKW100_TEST_TRACE_EVERY`) now prints the battle score and each kart's x/z bits.
      - **More objects read their ClipInfo the same way** (59 functions: item box lines, cannons,
-       Poihana, falling objects, ...; most for effects). None desynced a test so far; a course that
-       does would need the same treatment at that call.
+       Poihana, falling objects, ...; most for effects). The sweep (below) found one more that
+       changes the race: the object class with vtable 0x808DC774 on coin arena 0x22. Its Calc
+       (0x8087A718, calls returning to 0x8087AD84 / 0x8087ADAC) takes a branch for each part the
+       screen of a given index sees, and the part's state function (0x80875D70, returning to
+       0x80875DD8) does extra work only when some screen sees it. sw-coin0x22: a CPU racer's coin
+       pickup came one race frame apart on the two games (frame 2253, the same kart positions),
+       and the relay's check differed from frame 2520. With every caller forced it stayed in sync;
+       forcing either call site alone did too. Those calls now count as out of view in netplay as
+       well (`NetplayClipForced`).
+     - **The sweep (08.12.2026):** every course (0x00-0x1F, VS, 1 lap) and every arena (0x20-0x29,
+       balloon and coin, 7200 race frames) through the relay, 12 racers, each game showing its own
+       racer, the race trace every 30 frames compared too (scratchpad `sweep.ps1`). Everything kept
+       the same race but sw-coin0x22; after the fix all 10 coin arenas, balloon on 0x22 and VS on
+       0x08 / 0x1C again "SAME RACE" with identical traces; a `e3cd9bc633793b17`, room3 the same 2
+       races on all 3 games. Scripted drivers don't go everywhere a player does, so a course can
+       still hide one: test switch `MKW100_NETPLAY_TEST_CLIP=log` logs each caller once, `all`
+       forces every one, `LR,LR` (hex) forces those, for bisecting the next one.
      - **Diagnostics added:** `MKW100_NETPLAY_TEST_RNG_LOG=FROM:TO` (every `Random::Next` /
        `NextLimited` with caller and result; scratchpad `rngdiff.py` finds the first shared draw that
        differs), `MKW100_NETPLAY_TEST_DUMP=GLOBAL:SIZE:FROM:TO` (an object's changed 64-byte blocks per

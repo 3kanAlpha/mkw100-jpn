@@ -54,6 +54,7 @@
 #include <functional>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -1806,16 +1807,52 @@ bool NetplayRngLogFrame(uint32_t& frame) {
 // on one game and not the other (coin-h: the coin manager was the same on both games through race frame
 // 5390 and not at 5391; coin-i: the same coin pickups on both). In netplay races the spot counts as out
 // of every screen's view: coins respawn on their timer alone, the same on every game.
+//
+// The same for one object class (vtable 0x808DC774) that sw-coin0x22 found in a coin battle on arena
+// 0x22: its Calc (0x8087A718, calls returning to 0x8087AD84 / 0x8087ADAC) goes through its parts and
+// takes a branch only for a part that the screen of a given index sees, and its part's state function
+// (0x80875D70, call returning to 0x80875DD8) does extra work only when some screen sees it. A CPU
+// racer's coin pickup came one race frame apart on the two games (race frame 2253, the same kart
+// positions on both). Forcing either of the two fixed it; both count as out of view now. The 59 other
+// callers were left alone: every course (VS) and arena (balloon, coin) stayed in sync with each game
+// showing its own racer (sweep 08.12.2026). MKW100_NETPLAY_TEST_CLIP finds the next one.
+static bool NetplayClipForced(uint32_t lr) {
+    switch (lr) {
+    case 0x80881E5Cu:  // the coin manager's respawn
+    case 0x80875DD8u:  // vtable 0x808DC774's part state
+    case 0x8087AD84u:  // vtable 0x808DC774's Calc
+    case 0x8087ADACu:
+        return true;
+    default:
+        return false;
+    }
+}
+
 extern "C" void Netplay_ObjectGetClipInfo_8067da54(CpuContext* ctx) {
     const uint32_t lr = uint32_t(ctx->lr);
     MKW_GUEST_NEXT(8067DA54)(ctx);
-    if (!g_netplayRequested || lr != 0x80881E5Cu) return;
+    if (!g_netplayRequested) return;
+    // Test switch MKW100_NETPLAY_TEST_CLIP: "log" logs each caller once, "all" also forces every
+    // caller's answer, "LR,LR,..." (hex) forces those callers'.
+    static const std::string testClip = [] {
+        const char* text = std::getenv("MKW100_NETPLAY_TEST_CLIP");
+        return std::string(text ? text : "");
+    }();
+    bool force = NetplayClipForced(lr);
+    if (!testClip.empty()) {
+        static std::set<uint32_t> seen;
+        if (seen.insert(lr).second) RT_LOGF("netplay", "clip test: caller %08X\n", lr);
+        char hex[16];
+        std::snprintf(hex, sizeof(hex), "%08X", lr);
+        if (testClip == "all" || testClip.find(hex) != std::string::npos) force = true;
+    }
+    if (!force) return;
     const uint32_t clip = ctx->gpr[3];
     if (!NetplayGuestRam(clip)) return;
     static bool logged = false;
     if (!logged) {
         logged = true;
-        RT_LOGF("netplay", "coins: their respawn ignores what each game's screen sees (every game the same)\n");
+        RT_LOGF("netplay", "objects: coin respawns and the coin arena objects ignore what each game's screen sees (every game the same)\n");
     }
     Memory::Write32(clip + 0x20, 0x01010101u);
 }
