@@ -112,6 +112,23 @@ void Fold(uint64_t& hash, uint32_t value) {
     }
 }
 
+// The trace's kart position bits (x, z): Kart::Manager (0x809C18F8) +0x20 karts, then as
+// auto_driver.cpp's KartPose. Battles have no completion, so their trace needs where the karts are.
+bool OracleKartXZ(uint32_t id, uint32_t& x, uint32_t& z) {
+    const auto ram = [](uint32_t a) { return (a >= 0x80000000u && a < 0x81800000u) || (a >= 0x90000000u && a < 0x98000000u); };
+    const uint32_t manager = Memory::Read32(0x809C18F8);
+    const uint32_t karts = ram(manager) ? Memory::Read32(manager + 0x20) : 0;
+    const uint32_t kart = ram(karts) ? Memory::Read32(karts + id * 4) : 0;
+    const uint32_t pointers = ram(kart) ? Memory::Read32(kart) : 0;
+    const uint32_t body = ram(pointers) ? Memory::Read32(pointers + 8) : 0;
+    const uint32_t holder = ram(body) ? Memory::Read32(body + 0x90) : 0;
+    const uint32_t physics = ram(holder) ? Memory::Read32(holder + 4) : 0;
+    if (!ram(physics)) return false;
+    x = Memory::Read32(physics + 0x68);
+    z = Memory::Read32(physics + 0x70);
+    return true;
+}
+
 uint32_t FloatBits(float value) {
     uint32_t bits;
     std::memcpy(&bits, &value, sizeof(bits));
@@ -343,10 +360,13 @@ extern "C" void Raceinfo_Update_805331b4(CpuContext* ctx) {
         if (kTraceEvery != 0 && (flags & 2) && !(lastFlags[id] & 2)) traceUntil = g_framesSeen + 120;
         lastFlags[id] = flags;
         if (g_framesSeen < kTraceFrames || (kTraceEvery != 0 && (g_framesSeen % kTraceEvery == 0 || g_framesSeen < traceUntil))) {
-            std::printf("[race-trace] f%u r%u pos %u lap %u comp %08x flags %08x\n", g_framesSeen, id,
+            uint32_t kx = 0, kz = 0;
+            OracleKartXZ(id, kx, kz);
+            std::printf("[race-trace] f%u r%u pos %u lap %u comp %08x flags %08x score %u xz %08x %08x\n", g_framesSeen, id,
                         Memory::Read8(player + kPlayerPosition), Memory::Read16(player + kPlayerLap),
                         FloatBits(Memory::ReadFloat32(player + kPlayerCompletion)),
-                        Memory::Read32(player + kPlayerStateFlags));
+                        Memory::Read32(player + kPlayerStateFlags),
+                        unsigned(Memory::Read16(player + 0x22)), kx, kz);  // RaceinfoPlayer battle score (coins)
         }
     }
     if (g_framesSeen < kTraceFrames) {

@@ -1762,7 +1762,137 @@ extern "C" void Netplay_EndPlayerRace_80533c6c(CpuContext* ctx) {
 }
 REGISTER_NATIVE_WRAPPER_AS(0x80533C6C, Netplay_EndPlayerRace_80533c6c, "Netplay_EndPlayerRace_80533c6c");
 
+// Diagnostic (MKW100_NETPLAY_TEST_RNG_LOG=FROM:TO): every Random::Next / NextLimited call in race
+// frames FROM..TO with its caller, instance and result, to find race code whose random draws differ
+// between games (a draw only one game makes shifts every later one).
+namespace {
+bool NetplayRngLogFrame(uint32_t& frame) {
+    static uint32_t from = 1, to = 0;
+    static const bool on = [] {
+        const char* text = std::getenv("MKW100_NETPLAY_TEST_RNG_LOG");
+        if (!text) return false;
+        from = uint32_t(std::strtoul(text, nullptr, 0));
+        const char* colon = std::strchr(text, ':');
+        to = colon ? uint32_t(std::strtoul(colon + 1, nullptr, 0)) : UINT32_MAX;
+        return true;
+    }();
+    if (!on) return false;
+    const uint32_t raceinfo = NetplayRaceinfo();
+    if (!raceinfo) return false;
+    frame = Memory::Read32(raceinfo + 0x20);  // Raceinfo::raceFrames
+    return frame >= from && frame <= to;
+}
+}  // namespace
+
+// The coin battle's coin manager (0x80881994) respawns a coin only where no screen sees it: it asks the
+// coin for its ClipInfo (Object::GetClipInfo, vtable +0x30, the call returning to 0x80881E5C) and wants
+// all four per-screen bytes at +0x20 set (1: clipped, out of that screen's view). That is the renderer's
+// culling of each game's own camera, and each game's camera follows its own racer, so a coin came back
+// on one game and not the other (coin-h: the coin manager was the same on both games through race frame
+// 5390 and not at 5391; coin-i: the same coin pickups on both). In netplay races the spot counts as out
+// of every screen's view: coins respawn on their timer alone, the same on every game.
+extern "C" void Netplay_ObjectGetClipInfo_8067da54(CpuContext* ctx) {
+    const uint32_t lr = uint32_t(ctx->lr);
+    MKW_GUEST_NEXT(8067DA54)(ctx);
+    if (!g_netplayRequested || lr != 0x80881E5Cu) return;
+    const uint32_t clip = ctx->gpr[3];
+    if (!NetplayGuestRam(clip)) return;
+    static bool logged = false;
+    if (!logged) {
+        logged = true;
+        RT_LOGF("netplay", "coins: their respawn ignores what each game's screen sees (every game the same)\n");
+    }
+    Memory::Write32(clip + 0x20, 0x01010101u);
+}
+REGISTER_NATIVE_WRAPPER_AS(0x8067DA54, Netplay_ObjectGetClipInfo_8067da54, "Netplay_ObjectGetClipInfo_8067da54");
+
+// The driver models' animations (DriverController::Update, 0x807CB360, and the controller code at
+// 0x807C6A44) pick some animations at random from the race's shared Random, the one the coin
+// battle's coin spawns (0x80881994) and objects draw from too. Each game shows its own racer, and its
+// drivers' animations differ (coin-c: the joiner made one more draw at race frame 1158), so every
+// later shared draw shifted on one game only: the coins came up elsewhere and a coin battle desynced
+// (f7-coin, coin-a..c; with every game showing racer 0 it stayed in sync, coin-b). In netplay races
+// those two calls draw from a generator of this game's own instead: animations are presentation.
+bool NetplayPresentationDraw(uint32_t lr) {
+    return g_netplayRequested && (lr == 0x807CB888u || lr == 0x807C6BB0u);
+}
+
+uint32_t NetplayPresentationRandom() {
+    static uint32_t state = 0x2545F491u;  // xorshift32
+    state ^= state << 13;
+    state ^= state >> 17;
+    state ^= state << 5;
+    return state;
+}
+
+extern "C" void Netplay_RandomNext_80555578(CpuContext* ctx) {
+    const uint32_t self = ctx->gpr[3], lr = uint32_t(ctx->lr);
+    if (NetplayPresentationDraw(lr)) {
+        ctx->gpr[3] = NetplayPresentationRandom();
+        return;
+    }
+    MKW_GUEST_NEXT(80555578)(ctx);
+    if (uint32_t frame = 0; NetplayRngLogFrame(frame)) {
+        std::fprintf(stderr, "[rng] f%u next this %08X lr %08X -> %08X\n", frame, self, lr, ctx->gpr[3]);
+    }
+}
+REGISTER_NATIVE_WRAPPER_AS(0x80555578, Netplay_RandomNext_80555578, "Netplay_RandomNext_80555578");
+
+extern "C" void Netplay_RandomNextLimited_805555cc(CpuContext* ctx) {
+    const uint32_t self = ctx->gpr[3], limit = ctx->gpr[4], lr = uint32_t(ctx->lr);
+    if (NetplayPresentationDraw(lr)) {
+        ctx->gpr[3] = limit ? uint32_t((uint64_t(NetplayPresentationRandom()) * limit) >> 32) : 0;
+        return;
+    }
+    MKW_GUEST_NEXT(805555CC)(ctx);
+    if (uint32_t frame = 0; NetplayRngLogFrame(frame)) {
+        std::fprintf(stderr, "[rng] f%u limited %u this %08X lr %08X -> %u\n", frame, limit, self, lr, ctx->gpr[3]);
+    }
+}
+REGISTER_NATIVE_WRAPPER_AS(0x805555CC, Netplay_RandomNextLimited_805555cc, "Netplay_RandomNextLimited_805555cc");
+
 void NetplayCameraLog(uint32_t frame);  // below, with the camera hooks
+
+// Diagnostic (MKW100_NETPLAY_TEST_DUMP=GLOBAL:SIZE:FROM:TO, numbers in hex or decimal): in race
+// frames FROM..TO, every 64-byte block of the object *GLOBAL that changed since the last frame, as
+// hex, to diff two games' copies of a manager (desync hunting).
+void NetplayObjectDump() {
+    static uint32_t global = 0, size = 0, from = 0, to = 0;
+    static const bool on = [] {
+        const char* text = std::getenv("MKW100_NETPLAY_TEST_DUMP");
+        if (!text) return false;
+        char* end = nullptr;
+        global = uint32_t(std::strtoul(text, &end, 0));
+        size = end && *end == ':' ? uint32_t(std::strtoul(end + 1, &end, 0)) : 0;
+        from = end && *end == ':' ? uint32_t(std::strtoul(end + 1, &end, 0)) : 0;
+        to = end && *end == ':' ? uint32_t(std::strtoul(end + 1, &end, 0)) : 0;
+        return global != 0 && size != 0;
+    }();
+    if (!on) return;
+    const uint32_t raceinfo = NetplayRaceinfo();
+    if (!raceinfo) return;
+    const uint32_t frame = Memory::Read32(raceinfo + 0x20);
+    if (frame < from || frame > to) return;
+    const uint32_t object = Memory::Read32(global);
+    if (!NetplayGuestRam(object)) return;
+    static std::vector<uint8_t> last;
+    if (last.size() != size) last.assign(size, 0xA5);
+    for (uint32_t block = 0; block < size; block += 64) {
+        const uint32_t n = std::min<uint32_t>(64, size - block);
+        bool changed = false;
+        uint8_t bytes[64];
+        for (uint32_t i = 0; i < n; ++i) {
+            bytes[i] = Memory::Read8(object + block + i);
+            if (bytes[i] != last[block + i]) changed = true;
+            last[block + i] = bytes[i];
+        }
+        if (!changed) continue;
+        char line[200];
+        int at = std::snprintf(line, sizeof(line), "[dump] f%u +%05X ", frame, block);
+        for (uint32_t i = 0; i < n && at < int(sizeof(line)) - 3; ++i) at += std::snprintf(line + at, sizeof(line) - at, "%02X", bytes[i]);
+        std::fprintf(stderr, "%s\n", line);
+    }
+}
 void NetplayPatchOwnViewVtables();  // below, with the camera hooks
 
 // Input::Manager::Update (0x805238F0): once per frame, after it read the controllers into the real
@@ -1825,6 +1955,7 @@ extern "C" void Netplay_InputManagerUpdate_805238f0(CpuContext* ctx) {
         }
         NetplayProbe(ctx, frame);
         NetplayCameraLog(frame);
+        NetplayObjectDump();
     }
 }
 REGISTER_NATIVE_WRAPPER_AS(0x805238F0, Netplay_InputManagerUpdate_805238f0, "Netplay_InputManagerUpdate_805238f0");
@@ -2430,7 +2561,10 @@ bool Netplay::RaceSceneRunning() {
 }
 
 bool Netplay::OwnView() {
-    return g_netplayRequested;
+    // Test (MKW100_NETPLAY_TEST_HOST_VIEW=1): every game's screen shows racer 0, the host's view
+    // (desync hunting: race code that reads which racer has a screen).
+    static const bool hostView = std::getenv("MKW100_NETPLAY_TEST_HOST_VIEW") != nullptr;
+    return g_netplayRequested && !hostView;
 }
 
 void Netplay::LetPeersFinish() {
