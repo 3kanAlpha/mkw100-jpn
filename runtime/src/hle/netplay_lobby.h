@@ -107,6 +107,16 @@ struct FriendPresence {
     uint8_t status = 0, players = 0, race = 0;
     uint32_t groupId = 0;
 };
+// The group's members past this game's view (games and visible fakes, up to kMaxOthers), as the lobby
+// last said: for the friend room page's second row of Mii bubbles. Empty out of a group.
+constexpr uint32_t kMaxOthers = 12;  // the stock friend room page's guest bubbles
+struct Other {
+    uint32_t vr = 0;
+    bool hasMii = false;  // false: its game sent none (a default Mii stands in)
+    std::array<uint8_t, kMiiBytes> mii{};
+};
+const std::vector<Other>& Others();
+
 // The served lobby keeps its profile id bindings in this file (before Serve; none: in memory only).
 void SetFriendKeysFile(const std::string& path);
 // Sends this game's presence to the lobby at host:port (any time, in a group or not; the game thread).

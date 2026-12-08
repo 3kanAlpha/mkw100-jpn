@@ -24,6 +24,7 @@
 #include "runtime_log.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -846,6 +847,107 @@ void RoomRacersFrame(CpuContext* ctx, uint32_t page) {
     if (RoomHelpText() != g_roomHelpShown) RoomHelpRefresh(ctx, page, kRacersLabelFont);
 }
 
+// ---- The friend room's second row of Mii bubbles (players 13-24) ----
+// Pages::FriendRoomManager (page 0x9C) has 24 bubbles (FriendMatchingPlayer, 0x1A0 each at +0x1C8):
+// one for each console's player and one for its guest, index aid * 2 + guest, each showing its
+// MiiGroup's (+0x2A44) Mii of that index. Its AfterControlUpdate (0x805DA140) keeps a 12-entry list
+// of the bubbles shown (+0x2ADC, count +0x2AE8), in one row: the bubble's x is 50 * (index - (n -
+// 1) / 2) of the n shown, at y 140 (FriendMatchingPlayer::Join 0x805D987C places it and plays its
+// join animation, SetTarget 0x805D9994 slides it, Leave 0x805D99F8; OnUpdate 0x805D9700 slides x and
+// puts y back every frame). Online games have no guests, so the page never uses the 12 guest
+// bubbles: here they show the room's players past this game's view (NetplayLobby::Others, each
+// one's Mii from its game through the lobby), in a second row below the first. The manager's own
+// list and its count stay as they are.
+constexpr uint32_t kRoomMgrBubbles = 0x1C8, kBubbleSize = 0x1A0, kRoomMgrMiiGroup = 0x2A44;
+constexpr uint32_t kMiiGroupCount = 0x28;  // MiiGroup: miiCount
+constexpr uint32_t kBubbleIndex = 0x190, kBubblePane = 0x194;  // FriendMatchingPlayer: id * 2 + guest; all_null
+constexpr uint32_t kPaneY = 0x30;                                 // lyt::Pane: translation y
+constexpr float kSecondRowY = 80.0f;                              // the first row is at 140
+struct RoomOthers {
+    uint32_t manager = 0;  // the page these bubbles are on (0: none shown)
+    uint32_t count = 0;    // bubbles shown (others 0..count-1)
+    std::array<std::array<uint8_t, NetplayLobby::kMiiBytes>, NetplayLobby::kMaxOthers> mii{};
+    std::array<bool, NetplayLobby::kMaxOthers> hasMii{};
+};
+RoomOthers g_roomOthers;
+
+uint32_t GuestBubble(uint32_t manager, uint32_t other) {
+    return manager + kRoomMgrBubbles + (other * 2 + 1) * kBubbleSize;
+}
+
+// FriendMatchingPlayer::Join(bubble, index, count) or SetTarget(...), or Leave(bubble).
+void CallBubble(CpuContext* ctx, uint32_t function, uint32_t bubble, uint32_t index = 0, uint32_t count = 0) {
+    const CpuContext saved = *ctx;
+    ctx->gpr[1] = saved.gpr[1] - 0x80;
+    ctx->gpr[3] = bubble;
+    ctx->gpr[4] = index;
+    ctx->gpr[5] = count;
+    if (function == 0x805D987Cu) MKW_GUEST_FUNC(805D987C)(ctx);
+    else if (function == 0x805D9994u) MKW_GUEST_FUNC(805D9994)(ctx);
+    else MKW_GUEST_FUNC(805D99F8)(ctx);
+    *ctx = saved;
+}
+
+// The Mii of guest bubble `other`: MiiGroup::LoadMii(group, index, RFL::StoreData*) 0x805FA610, or
+// LoadDefaultMii(group, index, 0) 0x805FA748 when its game sent none.
+void LoadOtherMii(CpuContext* ctx, uint32_t manager, uint32_t other, const NetplayLobby::Other& from) {
+    const CpuContext saved = *ctx;
+    ctx->gpr[1] = saved.gpr[1] - 0xA0;
+    const uint32_t data = ctx->gpr[1] + 0x20;
+    for (uint32_t i = 0; i < NetplayLobby::kMiiBytes; ++i) Memory::Write8(data + i, from.mii[i]);
+    ctx->gpr[3] = manager + kRoomMgrMiiGroup;
+    ctx->gpr[4] = other * 2 + 1;
+    if (from.hasMii) {
+        ctx->gpr[5] = data;
+        MKW_GUEST_FUNC(805FA610)(ctx);
+    } else {
+        ctx->gpr[5] = 0;
+        MKW_GUEST_FUNC(805FA748)(ctx);
+    }
+    *ctx = saved;
+}
+
+// After the manager's AfterControlUpdate: the second row follows NetplayLobby::Others.
+void RoomOthersFrame(CpuContext* ctx, uint32_t manager) {
+    if (g_roomOthers.manager != manager) g_roomOthers = RoomOthers{manager};
+    const auto& others = NetplayLobby::Others();
+    const uint32_t miiCount = Memory::Read32(manager + kRoomMgrMiiGroup + kMiiGroupCount);
+    uint32_t want = InFriendRoom() ? uint32_t(std::min<size_t>(others.size(), NetplayLobby::kMaxOthers)) : 0;
+    while (want > 0 && (want - 1) * 2 + 1 >= miiCount) --want;
+    RoomOthers& shown = g_roomOthers;
+    // Leaving: the last ones (the lobby's list keeps its order, so the row shrinks from its end).
+    for (uint32_t k = want; k < shown.count; ++k) {
+        CallBubble(ctx, 0x805D99F8u, GuestBubble(manager, k));
+    }
+    for (uint32_t k = 0; k < want; ++k) {
+        const NetplayLobby::Other& other = others[k];
+        const bool changed = k >= shown.count || shown.hasMii[k] != other.hasMii || shown.mii[k] != other.mii;
+        if (!changed) continue;
+        LoadOtherMii(ctx, manager, k, other);
+        shown.mii[k] = other.mii;
+        shown.hasMii[k] = other.hasMii;
+        if (k >= shown.count) CallBubble(ctx, 0x805D987Cu, GuestBubble(manager, k), k, want);
+    }
+    if (want != shown.count) {
+        for (uint32_t k = 0; k < std::min(want, shown.count); ++k) {
+            CallBubble(ctx, 0x805D9994u, GuestBubble(manager, k), k, want);
+        }
+        RT_LOGF("netplay", "wfc: the friend room's second row shows %u bubble(s) (players past this game's view)\n", want);
+        shown.count = want;
+    }
+}
+
+// After a bubble's OnUpdate: a second-row bubble goes back to its row (OnUpdate puts y at 140).
+void RoomOthersBubbleFrame(uint32_t bubble) {
+    const uint32_t manager = g_roomOthers.manager;
+    if (!manager || g_roomOthers.count == 0) return;
+    if (bubble < manager + kRoomMgrBubbles || bubble >= manager + kRoomMgrBubbles + 24 * kBubbleSize) return;
+    const uint32_t index = Memory::Read32(bubble + kBubbleIndex);
+    if (!(index & 1) || index / 2 >= g_roomOthers.count) return;
+    const uint32_t pane = Memory::Read32(bubble + kBubblePane);
+    if (GuestRam(pane)) Memory::WriteFloat32(pane + kPaneY, kSecondRowY);
+}
+
 // ---- Friends (docs/mkw100/netplay.md, step 5, F1: codes and registering) ----
 // The stock friend code is DWC::CreateFriendKey of the licence's DWC user data: its profile id
 // (gsProfileId, given by Nintendo's server at the first login) and the game code. RKNet::FriendMgr
@@ -1429,6 +1531,39 @@ extern "C" void NetplayWfc_FriendRoomAfterControlUpdate_805d8508(CpuContext* ctx
     NetplayWfcImpl::RoomRacersFrame(ctx, page);
 }
 REGISTER_NATIVE_WRAPPER_AS(0x805D8508, NetplayWfc_FriendRoomAfterControlUpdate_805d8508, "NetplayWfc_FriendRoomAfterControlUpdate_805d8508");
+
+// Pages::FriendRoomManager::AfterControlUpdate: the second row of bubbles (NetplayWfcImpl::RoomOthersFrame).
+extern "C" void NetplayWfc_FriendRoomManagerAfterControlUpdate_805da140(CpuContext* ctx) {
+    const uint32_t manager = ctx->gpr[3];
+    MKW_GUEST_NEXT(805DA140)(ctx);
+    if (!Netplay::WfcMenus()) return;
+    NetplayWfcImpl::RoomOthersFrame(ctx, manager);
+}
+REGISTER_NATIVE_WRAPPER_AS(0x805DA140, NetplayWfc_FriendRoomManagerAfterControlUpdate_805da140,
+                           "NetplayWfc_FriendRoomManagerAfterControlUpdate_805da140");
+
+// Pages::FriendRoomManager::OnActivate / OnDeactivate: the page shows its bubbles afresh.
+extern "C" void NetplayWfc_FriendRoomManagerOnActivate_805d9db0(CpuContext* ctx) {
+    MKW_GUEST_NEXT(805D9DB0)(ctx);
+    NetplayWfcImpl::g_roomOthers = NetplayWfcImpl::RoomOthers{};
+}
+REGISTER_NATIVE_WRAPPER_AS(0x805D9DB0, NetplayWfc_FriendRoomManagerOnActivate_805d9db0,
+                           "NetplayWfc_FriendRoomManagerOnActivate_805d9db0");
+extern "C" void NetplayWfc_FriendRoomManagerOnDeactivate_805da0f4(CpuContext* ctx) {
+    MKW_GUEST_NEXT(805DA0F4)(ctx);
+    NetplayWfcImpl::g_roomOthers = NetplayWfcImpl::RoomOthers{};
+}
+REGISTER_NATIVE_WRAPPER_AS(0x805DA0F4, NetplayWfc_FriendRoomManagerOnDeactivate_805da0f4,
+                           "NetplayWfc_FriendRoomManagerOnDeactivate_805da0f4");
+
+// FriendMatchingPlayer::OnUpdate: a second-row bubble keeps its row.
+extern "C" void NetplayWfc_FriendMatchingPlayerOnUpdate_805d9700(CpuContext* ctx) {
+    const uint32_t bubble = ctx->gpr[3];
+    MKW_GUEST_NEXT(805D9700)(ctx);
+    NetplayWfcImpl::RoomOthersBubbleFrame(bubble);
+}
+REGISTER_NATIVE_WRAPPER_AS(0x805D9700, NetplayWfc_FriendMatchingPlayerOnUpdate_805d9700,
+                           "NetplayWfc_FriendMatchingPlayerOnUpdate_805d9700");
 
 // CtrlMenuInstructionText::SetMessage(control, bmg, info): the room page's help bar shows the
 // host's racer count and a room's players past 12 (RoomHelpText), whatever its buttons ask for.

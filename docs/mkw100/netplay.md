@@ -1015,6 +1015,19 @@ Steps, each with a headless test and a play-test:
      joiner's "Players: 13  (12 on this page)"; 2 races of 16 racers (13 humans, the joiner at slot
      12), 4 checks agree. f1 kept (`CCDAFE0A0939547E` after both runs); a `e3cd9bc633793b17`; room3
      the same 2 races on all 3 games.
+   - **A second row of Mii bubbles (09.12.2026, `netplay_wfc.cpp`, `netplay_lobby.cpp`):** the friend
+     room's bubbles (Pages::FriendRoomManager, page 0x9C) are one row of up to 12 players, but the page
+     has 24 bubbles: a player and a guest for each console (index aid * 2 + guest), and online games
+     never have guests. The lobby now sends each game, with every Group, an Others message: the
+     members past its view (up to 12), each one's VR and Mii (its game's, from its Presence, which
+     goes on the same socket as its Search; a puppet's is the template's). The game shows them in
+     the guest bubbles (MiiGroup::LoadMii 0x805FA610, or a default Mii; FriendMatchingPlayer::Join
+     0x805D987C, SetTarget 0x805D9994, Leave 0x805D99F8) as a second row at y 80 below the first
+     (y 140; a hook on the bubble's OnUpdate 0x805D9700 keeps it there). Visible fakes now go up to
+     24, so one PC can fill both rows. Test bub-b (f3.ps1 -Fakes 22 -Show, 24 players): the host's
+     page 12 + a second row of 12, the joiner's 2 + 12; the race of 100 agrees. Not yet: the
+     Worldwide globe (Pages::GlobeSearch 0x8F: 12 bubbles on a circle, no guest bubbles) and the
+     VR page (12 rows). Headless only; how the second row looks is still to be play-tested.
    - **Play-test tools for one PC (08.12.2026, `play-netplay-menu.ps1`, `netplay_lobby.cpp`):**
      - `-Bot friend-join` / `-Bot friend-host [-StartPlayers N] [-Mode 0-3]`: a headless friend. The
        window and the bot keep their saves in `build-logs/netplay/friend-saves` (codes and registered

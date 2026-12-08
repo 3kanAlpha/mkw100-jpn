@@ -22,6 +22,9 @@
 //                            profile id is another game's (bound to another key), nothing else
 //   FriendMii lobby -> client FriendMiiBody: a friend's Mii, for each friend Presence's needMii asks
 //                            for whose game sent its own (what Nintendo's servers gave a new friend)
+//   Others  lobby -> client  OthersBody: the group's members past the receiver's view (up to
+//                            kMaxOthers), each one's VR and Mii, with every Group; for the friend
+//                            room's second row of Mii bubbles. A game of an older build ignores it
 
 #include "netplay_lobby.h"
 
@@ -66,7 +69,7 @@ constexpr size_t kLobbyNameBytes = 16;
 
 enum class LobbyKind : uint8_t {
     Search = 1, Group = 2, Packet = 3, Leave = 4, Suspend = 5, Ping = 6, Refuse = 7, Presence = 8, Friends = 9,
-    FriendMii = 10
+    FriendMii = 10, Others = 11
 };
 
 struct LobbyHeader {
@@ -148,6 +151,21 @@ struct FriendsBody {
 };
 static_assert(sizeof(FriendsBody) == 364);
 
+// Others: the members a game's view has no room for (see "Past 12 players" below).
+struct OtherEntry {
+    uint32_t vr = 0;
+    uint8_t hasMii = 0;  // 0: no Mii came from its game (the receiver shows a default one)
+    uint8_t pad[3] = {};
+    uint8_t mii[NetplayLobby::kMiiBytes] = {};  // RFL::StoreData
+};
+static_assert(sizeof(OtherEntry) == 84);
+struct OthersBody {
+    uint8_t count = 0;
+    uint8_t pad[3] = {};
+    OtherEntry entries[NetplayLobby::kMaxOthers] = {};  // the first `count` are sent
+};
+static_assert(sizeof(OthersBody) == 4 + 84 * NetplayLobby::kMaxOthers);
+
 template <class Body>
 std::vector<uint8_t> Datagram(LobbyKind kind, uint8_t aid, uint8_t flags, const Body* body, size_t bodySize = sizeof(Body)) {
     LobbyHeader header;
@@ -186,7 +204,14 @@ bool ParseLobby(const uint8_t* data, int size, LobbyHeader& header) {
 // earliest game that isn't the host (a bot), which doesn't see the puppets itself. A RACE packet
 // names no sender (the vote packet's player-to-aid map is the host's, which every game echoes), so
 // each puppet shows as one more player with the template's Mii, racer and vote. Puppets count in
-// no total: the fake players themselves (the tool member) do, and race as before.
+// no total: the fake players themselves (the tool member) do, and race as before. Up to 24 puppets:
+// those past a view are among its Others (the friend room's second row of bubbles).
+//
+// Others: each game also gets the members its view has no room for (games and puppets, in the
+// group's order, up to kMaxOthers), with each one's VR and Mii: its game's own, from that game's
+// Presence (sent on the same socket as its Search, so the lobby knows whose it is); a puppet's is
+// the template's. The stock friend room page has a bubble for each player and a guest of each
+// console, and online games never have guests, so the 12 guest bubbles show these.
 
 constexpr uint8_t kNoMember = 0xFF;
 constexpr uint8_t kSearchTool = 1;  // SearchBody.flags: a test tool's fake member
@@ -199,6 +224,8 @@ struct Member {
     bool puppet = false;           // a visible fake (see above): no game, no address
     uint8_t owner = 0xFF;          // a puppet's tool member
     uint32_t vr = 0;  // the Search's, then each Ping's
+    bool hasMii = false;  // mii came with its game's Presence
+    std::array<uint8_t, NetplayLobby::kMiiBytes> mii{};
     std::string name;
     Clock::time_point heard{};
     std::array<uint8_t, kMaxAids> view{};  // this member's aids: aid -> member index (kNoMember: free)
@@ -428,6 +455,14 @@ private:
         if (presence.miiValid) {
             entry.hasMii = true;
             std::memcpy(entry.mii.data(), presence.mii, entry.mii.size());
+            // The same game's group member (its Presence and its Search share a socket): its Mii for Others.
+            LobbyGroup* group = nullptr;
+            uint8_t member = kNoMember;
+            if (Find(from, group, member)) {
+                Member& m = *group->members[member];
+                m.hasMii = true;
+                std::memcpy(m.mii.data(), presence.mii, m.mii.size());
+            }
         }
         FriendsBody reply;
         const uint32_t count = std::min<uint32_t>(presence.friendCount, NetplayLobby::kPresenceFriends);
@@ -620,9 +655,9 @@ private:
         target->members[index] = std::move(member);
         ++g_servedMembers;
         if (tool && (search.flags & kSearchShowFakes)) {
-            // Its fake players as puppets in the views (see above), at most a full view.
+            // Its fake players as puppets in the views (see above): a full view and a full row of Others.
             uint32_t made = 0;
-            for (uint8_t p = 0; p < kMaxMembers && made < std::min<uint32_t>(players, kMaxAids); ++p) {
+            for (uint8_t p = 0; p < kMaxMembers && made < std::min<uint32_t>(players, kMaxAids + NetplayLobby::kMaxOthers); ++p) {
                 if (target->members[p]) continue;
                 auto puppet = std::make_unique<Member>();
                 puppet->puppet = true;
@@ -697,7 +732,27 @@ private:
             }
             const auto out = Datagram(LobbyKind::Group, kNoAid, group.suspended ? 1 : 0, &body);
             SendTo(socket_, out.data(), out.size(), m->address);
+            if (!m->tool) SendOthers(group, uint8_t(i));
         }
+    }
+
+    // The members game `to`'s view has no room for (see "Others" above).
+    void SendOthers(const LobbyGroup& group, uint8_t to) {
+        const Member& m = *group.members[to];
+        const uint8_t templateMember = group.Template();
+        OthersBody body;
+        for (size_t j = 0; j < group.members.size() && body.count < NetplayLobby::kMaxOthers; ++j) {
+            if (j == to || !(group.Game(j) || group.Puppet(j)) || m.AidOf(uint8_t(j)) != kNoAid) continue;
+            const Member* source = group.members[j].get();
+            if (source->puppet) source = templateMember != kNoMember ? group.members[templateMember].get() : nullptr;
+            OtherEntry& entry = body.entries[body.count++];
+            if (!source) continue;
+            entry.vr = source->vr;
+            entry.hasMii = source->hasMii ? 1 : 0;
+            if (source->hasMii) std::memcpy(entry.mii, source->mii.data(), sizeof(entry.mii));
+        }
+        const auto out = Datagram(LobbyKind::Others, kNoAid, 0, &body, 4 + sizeof(OtherEntry) * body.count);
+        SendTo(socket_, out.data(), out.size(), m.address);
     }
 
     // ---- the race rooms ----
@@ -771,6 +826,7 @@ struct ClientState {
     std::string lobbyHost;  // as this game was given it: the race rooms are there too
     bool refused = false;   // the lobby refused the search (a friend room that can't be joined)
     NetplayLobby::Group group;
+    std::vector<NetplayLobby::Other> others;  // the lobby's newest Others
     Clock::time_point lastSent{};
 };
 ClientState g_client;
@@ -893,6 +949,7 @@ void Leave() {
     g_keepAlive.store(false);
     g_client.active = false;
     g_client.group = Group{};
+    g_client.others.clear();
     RT_LOGF("netplay", "lobby: left\n");
 }
 
@@ -961,6 +1018,20 @@ void Poll(std::vector<Packet>& received) {
             }
             g_client.group = next;
             g_client.groupSuspended = header.flags != 0;
+        } else if (header.kind == LobbyKind::Others && size >= int(sizeof(header) + 4)) {
+            OthersBody body;
+            std::memcpy(&body, buffer + sizeof(header), std::min<size_t>(sizeof(body), size_t(size) - sizeof(header)));
+            const uint32_t count = std::min<uint32_t>({body.count, kMaxOthers,
+                                                       uint32_t((size_t(size) - sizeof(header) - 4) / sizeof(OtherEntry))});
+            if (count != g_client.others.size()) {
+                RT_LOGF("netplay", "lobby: %u player(s) past this game's view\n", count);
+            }
+            g_client.others.resize(count);
+            for (uint32_t i = 0; i < count; ++i) {
+                g_client.others[i].vr = body.entries[i].vr;
+                g_client.others[i].hasMii = body.entries[i].hasMii != 0;
+                std::memcpy(g_client.others[i].mii.data(), body.entries[i].mii, kMiiBytes);
+            }
         } else if (header.kind == LobbyKind::Packet && header.aid < kMaxAids) {
             received.push_back(Packet{header.aid, std::vector<uint8_t>(buffer + sizeof(header), buffer + size)});
         } else if (header.kind == LobbyKind::Refuse) {
@@ -974,6 +1045,11 @@ void Poll(std::vector<Packet>& received) {
 }
 
 uint32_t ServedMembers() { return g_servedMembers.load(); }
+
+const std::vector<Other>& Others() {
+    static const std::vector<Other> none;
+    return g_client.active && g_client.group.id != 0 ? g_client.others : none;
+}
 
 void SetFriendKeysFile(const std::string& path) { g_friendKeysFile = path; }
 
