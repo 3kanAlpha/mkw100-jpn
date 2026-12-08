@@ -17,6 +17,17 @@
 #   .\scripts\mkw100\play-netplay-menu.ps1 -Windows 1 -Bot worldwide -FakePlayers 11
 #   .\scripts\mkw100\play-netplay-menu.ps1 -Windows 1 -Bot worldwide-late
 #   .\scripts\mkw100\play-netplay-menu.ps1 -Windows 1 -Bot worldwide -Lobby 127.0.0.1:7200
+#   .\scripts\mkw100\play-netplay-menu.ps1 -Windows 1 -Bot friend-join
+#   .\scripts\mkw100\play-netplay-menu.ps1 -Windows 1 -Bot friend-host [-StartPlayers N] [-Mode 0-3]
+#
+# -Bot friend-join / friend-host (set -OnlinePages): a friend for the friend pages. Your window and the
+#               bot keep their saves between runs (build-logs/netplay/friend-saves), so friend codes
+#               and registered friends stay. Once your window is online (Nintendo WFC), the bot
+#               starts with your friend code registered, and the script prints the bot's code: add it
+#               under Friends > Register Friend Code (once; it counts as added back at once).
+#               friend-join: the bot joins your room once you open one (Friends > Create Room).
+#               friend-host: the bot opens a room; join it from your friend list. It starts once the
+#               room has -StartPlayers players, with mode -Mode, and again after each GP.
 #
 # -OnlinePages: the Nintendo WFC button opens the game's own online pages on MKW100's online
 #               (MKW100_NETPLAY_WFC=1, netplay_wfc.cpp) instead of the online panel.
@@ -38,7 +49,11 @@
 param(
     [string]$Name = '',
     [ValidateRange(0, 4)][int]$Windows = 2,
-    [ValidateSet('none', 'join', 'host', 'worldwide', 'worldwide-late')][string]$Bot = 'none',
+    [ValidateSet('none', 'join', 'host', 'worldwide', 'worldwide-late', 'friend-join', 'friend-host')][string]$Bot = 'none',
+    # -Bot friend-host: the bot starts its room once it has this many players (the lobby's totals).
+    [ValidateRange(2, 24)][int]$StartPlayers = 2,
+    # -Bot friend-*: the bot's friend room mode (0 VS, 1 team VS, 2 balloon battle, 3 coin battle).
+    [ValidateRange(0, 3)][int]$Mode = 0,
     [int]$Port = 7100,
     [string]$Exe = '',
     # A play folder with the runtime DLLs and a Config.toml whose nand_root holds a save with a license.
@@ -56,6 +71,7 @@ $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
 $root = Split-Path $repo -Parent
 $worldwide = $Bot -like 'worldwide*'
+$friendBot = $Bot -like 'friend-*'
 if ($FakePlayers -gt 0 -and !$worldwide) { throw '-FakePlayers needs -Bot worldwide or worldwide-late' }
 if ($Lobby -and $Lobby -notmatch ':\d+$') { $Lobby += ':7200' }
 if (!$Exe) { $Exe = Join-Path $repo 'native-build-win/WiiCompiled.exe' }
@@ -74,14 +90,16 @@ if (!$Name) { $Name = 'menu-' + (Get-Date -Format 'MMdd-HHmmss') }
 $out = Join-Path $repo "build-logs/netplay/$Name"
 for ($n = 2; Test-Path $out; ++$n) { $out = Join-Path $repo "build-logs/netplay/$Name-$n" }
 New-Item -ItemType Directory -Force $out | Out-Null
-if ($worldwide -or $Lobby) { $OnlinePages = $true }
+if ($worldwide -or $friendBot -or $Lobby) { $OnlinePages = $true }
+# Friend tests keep both saves between runs: friend codes and registered friends stay.
+$friendSaves = Join-Path $repo 'build-logs/netplay/friend-saves'
 if ($OnlinePages) { $env:MKW100_NETPLAY_WFC = '1' }  # the games started below inherit it
 if ($Lobby) { $env:MKW100_NETPLAY_LOBBY = $Lobby }
 # Every racer's state every 30 race frames in each game's stdout: a play-test's desync can be
 # located afterwards (its first racer and frame). Not part of the race.
 $env:MKW100_TEST_TRACE_EVERY = '30'
 
-function New-Stage([string]$Dir, [bool]$Bindings) {
+function New-Stage([string]$Dir, [bool]$Bindings, [string]$KeptSave = '') {
     New-Item -ItemType Directory -Force (Join-Path $Dir 'UserData') | Out-Null
     New-Item -ItemType HardLink -Path (Join-Path $Dir 'WiiCompiled.exe') -Target (Resolve-Path $Exe).Path | Out-Null
     Get-ChildItem -LiteralPath $Stage -File | Where-Object { $_.Extension -in '.dll', '.bin', '.db' } | ForEach-Object {
@@ -99,7 +117,16 @@ function New-Stage([string]$Dir, [bool]$Bindings) {
             ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $Dir 'UserData') }
     }
     $copy = Join-Path $Dir 'UserData/NAND'
-    Copy-Item -LiteralPath $save -Destination $copy -Recurse
+    if ($KeptSave) {
+        # A save kept between runs: made from the stage's once.
+        $copy = $KeptSave
+        if (!(Test-Path -LiteralPath $copy)) {
+            New-Item -ItemType Directory -Force (Split-Path $copy) | Out-Null
+            Copy-Item -LiteralPath $save -Destination $copy -Recurse
+        }
+    } else {
+        Copy-Item -LiteralPath $save -Destination $copy -Recurse
+    }
     $text = [regex]::Replace($configText, '(?m)^nand_root\s*=.*$', ('nand_root = "' + $copy.Replace('\', '/') + '"'))
     [IO.File]::WriteAllText((Join-Path $Dir 'UserData/Config.toml'), $text, [Text.UTF8Encoding]::new($false))
 }
@@ -130,7 +157,7 @@ function Wait-LogLine([string]$Path, [string]$Text, [int]$Seconds) {
 function Send-LobbyTrigger([int]$TriggerPort, [string]$BotLog) {
     $bytes = [byte[]]::new(56)
     [BitConverter]::GetBytes([uint32]0x4C574B4D).CopyTo($bytes, 0)
-    $bytes[4] = 4     # lobby version
+    $bytes[4] = 5     # lobby version
     $bytes[5] = 1     # Search
     $bytes[6] = 0xFF  # no aid
     $bytes[16] = 1    # mode
@@ -152,7 +179,8 @@ $windowProcs = @()
 function Start-Windows {
     for ($n = 0; $n -lt $Windows; ++$n) {
         $dir = Join-Path $out "w$n"
-        New-Stage $dir $true
+        $kept = if ($friendBot) { Join-Path $friendSaves "window$n" } else { '' }
+        New-Stage $dir $true $kept
         $script:windowProcs += Start-Process -FilePath (Join-Path $dir 'WiiCompiled.exe') -WorkingDirectory $dir -PassThru `
             -RedirectStandardOutput (Join-Path $dir 'stdout.txt') -RedirectStandardError (Join-Path $dir 'stderr.txt')
         Write-Host "window ${n}: $dir"
@@ -165,9 +193,9 @@ if ($Bot -ne 'worldwide-late') { Start-Windows }
 
 # A headless bot; $Environment: variables only it gets.
 $helpers = @()
-function Start-Bot([string]$BotName, [string[]]$Arguments, [hashtable]$Environment) {
+function Start-Bot([string]$BotName, [string[]]$Arguments, [hashtable]$Environment, [string]$KeptSave = '') {
     $dir = Join-Path $out $BotName
-    New-Stage $dir $false
+    New-Stage $dir $false $KeptSave
     foreach ($key in $Environment.Keys) { Set-Item "Env:$key" $Environment[$key] }
     $process = Start-Process -FilePath (Join-Path $dir 'WiiCompiled.exe') -ArgumentList $Arguments -WorkingDirectory $dir -WindowStyle Hidden -PassThru `
         -RedirectStandardOutput (Join-Path $dir 'stdout.txt') -RedirectStandardError (Join-Path $dir 'stderr.txt')
@@ -197,6 +225,8 @@ if ($Bot -eq 'worldwide') {
     Start-Bot 'bot1' @('--headless', '--boot-menu', '--race-auto', '--netplay-name=bot1') $first
     Start-Sleep -Seconds 5
     Start-Bot 'bot2' @('--headless', '--boot-menu', '--race-auto', '--netplay-name=bot2') @{ MKW100_NETPLAY_WFC_TEST = '1' }
+} elseif ($friendBot) {
+    # Started below, once the window is online (it needs the window's friend code).
 } elseif ($Bot -ne 'none') {
     # A player of its own: the main menu (--boot-menu), then the room the way the panel plays it.
     $arguments = @('--race-auto', '--headless', '--lockstep', '--boot-menu', '--netplay-name=bot', '--netplay-auto-races=0')
@@ -241,6 +271,58 @@ if ($worldwide -and $windowProcs.Count -gt 0 -and (($Lobby -and $Bot -eq 'worldw
         }
     } else {
         Write-Host 'The window did not search.' -ForegroundColor Red
+    }
+}
+if ($friendBot -and $windowProcs.Count -gt 0) {
+    # The window's profile id (its friend code) once it is online; the bot gets it registered.
+    Write-Host 'In the window: Nintendo WFC (connect). The bot starts once your game is online.' -ForegroundColor Yellow
+    $profilePattern = 'profile id (?:is )?(\d+), friend code ([0-9-]+)'
+    $yourProfile = $null
+    $deadline = (Get-Date).AddSeconds(900)
+    while (!$yourProfile -and (Get-Date) -lt $deadline -and @($windowProcs | Where-Object { !$_.HasExited }).Count -gt 0) {
+        Start-Sleep -Seconds 1
+        try {
+            $stream = [IO.File]::Open($windowLog, 'Open', 'Read', 'ReadWrite')
+            try { $text = ([IO.StreamReader]::new($stream)).ReadToEnd() } finally { $stream.Dispose() }
+            $m = [regex]::Match($text, $profilePattern)
+            if ($m.Success) { $yourProfile = $m.Groups[1].Value; $yourCode = $m.Groups[2].Value }
+        } catch {}
+    }
+    if ($yourProfile) {
+        Write-Host "Your friend code: $yourCode (profile $yourProfile)"
+        $environment = @{ MKW100_NETPLAY_WFC_TEST = '1'; MKW100_NETPLAY_WFC_TEST_FRIEND = $yourProfile;
+            MKW100_NETPLAY_WFC_TEST_FRIENDS = $(if ($Bot -eq 'friend-host') { 'host' } else { 'join' }) }
+        if ($Bot -eq 'friend-host') {
+            $environment.MKW100_NETPLAY_WFC_TEST_START_PLAYERS = "$StartPlayers"
+            $environment.MKW100_NETPLAY_WFC_TEST_START_MODE = "$Mode"
+        }
+        if (!$Lobby) { $environment.MKW100_NETPLAY_LOBBY_SERVE = '7200' }
+        Start-Bot 'bot' @('--headless', '--boot-menu', '--race-auto', '--netplay-name=bot') $environment (Join-Path $friendSaves 'bot')
+        $botLog = Join-Path $out 'bot/stderr.txt'
+        $botCode = $null
+        for ($i = 0; $i -lt 300 -and !$botCode; ++$i) {
+            Start-Sleep -Seconds 1
+            try {
+                $stream = [IO.File]::Open($botLog, 'Open', 'Read', 'ReadWrite')
+                try { $text = ([IO.StreamReader]::new($stream)).ReadToEnd() } finally { $stream.Dispose() }
+                $m = [regex]::Match($text, $profilePattern)
+                if ($m.Success) { $botCode = $m.Groups[2].Value }
+            } catch {}
+        }
+        if ($botCode) {
+            Write-Host "The bot's friend code: $botCode" -ForegroundColor Green
+            Write-Host '  Add it once: Friends > Register Friend Code (it stays in your kept save).'
+            if ($Bot -eq 'friend-host') {
+                Write-Host '  The bot opens a room: Friends > your friend list > the bot > Join.' -ForegroundColor Green
+            } else {
+                Write-Host '  Then Friends > Create Room: the bot joins it. Start from the room page.' -ForegroundColor Green
+            }
+            [Console]::Beep(880, 300)
+        } else {
+            Write-Host 'The bot did not get online (see bot\stderr.txt).' -ForegroundColor Red
+        }
+    } else {
+        Write-Host 'Your window did not get online; no bot.' -ForegroundColor Red
     }
 }
 if ($OnlinePages) { Remove-Item Env:MKW100_NETPLAY_WFC -ErrorAction SilentlyContinue }

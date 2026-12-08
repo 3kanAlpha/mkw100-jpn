@@ -1764,3 +1764,19 @@ extern "C" void Netplay_FillWfcRecords_8085fc0c(CpuContext* ctx) {
     RT_LOGF("netplay", "vr: WFC records show VR %u\n", vr);
 }
 REGISTER_NATIVE_WRAPPER_AS(0x8085FC0C, Netplay_FillWfcRecords_8085fc0c, "Netplay_FillWfcRecords_8085fc0c");
+
+// LayoutUIControl::SetTextBoxMessage(control, pane, bmg, info). The Worldwide VS / Battle page (0x8C)
+// puts the licence's u16 VR on its VS button in OnInit (message 4202, the call returning to
+// 0x8064C37C); the full VR replaces it there (the user's play-test: 5000 there, 250000 on the VR page).
+extern "C" void Netplay_SetTextBoxMessage_8063dcbc(CpuContext* ctx) {
+    if (uint32_t(ctx->lr) == 0x8064C37Cu && ctx->gpr[5] == 4202 && Netplay::WfcMenus()) {
+        const uint32_t info = ctx->gpr[6];
+        const uint32_t vr = Netplay::OwnVr();
+        if (info && vr != Memory::Read32(info)) {
+            RT_LOGF("netplay", "vr: the Worldwide VS button shows VR %u (the licence's %u)\n", vr, Memory::Read32(info));
+            Memory::Write32(info, vr);
+        }
+    }
+    MKW_GUEST_NEXT(8063DCBC)(ctx);
+}
+REGISTER_NATIVE_WRAPPER_AS(0x8063DCBC, Netplay_SetTextBoxMessage_8063dcbc, "Netplay_SetTextBoxMessage_8063dcbc");
