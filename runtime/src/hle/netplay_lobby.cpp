@@ -154,8 +154,9 @@ static_assert(sizeof(FriendsBody) == 364);
 // Others: the members a game's view has no room for (see "Past 12 players" below).
 struct OtherEntry {
     uint32_t vr = 0;
-    uint8_t hasMii = 0;  // 0: no Mii came from its game (the receiver shows a default one)
-    uint8_t pad[3] = {};
+    uint8_t hasMii = 0;      // 0: no Mii came from its game (the receiver shows a default one)
+    uint8_t defaultMii = 0;  // hasMii 0: which of the game's default Miis (a puppet's: one for each)
+    uint8_t pad[2] = {};
     uint8_t mii[NetplayLobby::kMiiBytes] = {};  // RFL::StoreData
 };
 static_assert(sizeof(OtherEntry) == 84);
@@ -749,12 +750,15 @@ private:
         for (size_t j = 0; j < group.members.size() && body.count < NetplayLobby::kMaxOthers; ++j) {
             if (j == to || !(group.Game(j) || group.Puppet(j)) || m.AidOf(uint8_t(j)) != kNoAid) continue;
             const Member* source = group.members[j].get();
-            if (source->puppet) source = templateMember != kNoMember ? group.members[templateMember].get() : nullptr;
+            const bool puppet = source->puppet;
+            if (puppet) source = templateMember != kNoMember ? group.members[templateMember].get() : nullptr;
             OtherEntry& entry = body.entries[body.count++];
+            entry.defaultMii = uint8_t(j % NetplayLobby::kDefaultMiis);
             if (!source) continue;
             entry.vr = source->vr;
-            entry.hasMii = source->hasMii ? 1 : 0;
-            if (source->hasMii) std::memcpy(entry.mii, source->mii.data(), sizeof(entry.mii));
+            // A puppet shows a default Mii of its own (with the template's they all looked the same).
+            entry.hasMii = source->hasMii && !puppet ? 1 : 0;
+            if (entry.hasMii) std::memcpy(entry.mii, source->mii.data(), sizeof(entry.mii));
         }
         const auto out = Datagram(LobbyKind::Others, kNoAid, 0, &body, 4 + sizeof(OtherEntry) * body.count);
         SendTo(socket_, out.data(), out.size(), m.address);
@@ -1035,6 +1039,7 @@ void Poll(std::vector<Packet>& received) {
             for (uint32_t i = 0; i < count; ++i) {
                 g_client.others[i].vr = body.entries[i].vr;
                 g_client.others[i].hasMii = body.entries[i].hasMii != 0;
+                g_client.others[i].defaultMii = uint8_t(body.entries[i].defaultMii % kDefaultMiis);
                 std::memcpy(g_client.others[i].mii.data(), body.entries[i].mii, kMiiBytes);
             }
         } else if (header.kind == LobbyKind::Packet && header.aid < kMaxAids) {

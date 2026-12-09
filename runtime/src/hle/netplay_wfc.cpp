@@ -889,7 +889,7 @@ void CallBubble(CpuContext* ctx, uint32_t function, uint32_t bubble, uint32_t in
 }
 
 // A Mii into MiiGroup `group` at `index`: MiiGroup::LoadMii(group, index, RFL::StoreData*)
-// 0x805FA610, or LoadDefaultMii(group, index, 0) 0x805FA748 when its game sent none.
+// 0x805FA610, or LoadDefaultMii(group, index, from.defaultMii) 0x805FA748 when its game sent none.
 void LoadMiiInto(CpuContext* ctx, uint32_t group, uint32_t index, const NetplayLobby::Other& from) {
     const CpuContext saved = *ctx;
     ctx->gpr[1] = saved.gpr[1] - 0xA0;
@@ -901,7 +901,7 @@ void LoadMiiInto(CpuContext* ctx, uint32_t group, uint32_t index, const NetplayL
         ctx->gpr[5] = data;
         MKW_GUEST_FUNC(805FA610)(ctx);
     } else {
-        ctx->gpr[5] = 0;
+        ctx->gpr[5] = from.defaultMii;
         MKW_GUEST_FUNC(805FA748)(ctx);
     }
     *ctx = saved;
@@ -1896,12 +1896,13 @@ void SetNumber(CpuContext* ctx, uint32_t control, uint32_t pane, uint32_t bmg, u
 // into a MiiGroup of their own (0x98 bytes, MiiGroup::MiiGroup 0x805F9E78, Init(group, 12, 4, heap)
 // 0x805FA04C), made with the page that shows them (see MakeOthersGroup). A VR row is filled as FillVRControl fills it: the Mii's face
 // (LayoutUIControl::SetMiiPane 0x8063E3DC on chara_icon and chara_icon_sha, texture 2), its name
-// (BMG 9501 with the Mii in Text::Info +0x48, on mii_name) and the VR (point_2, point_sha_2); its own
-// player comes back through FillVRControl with the arguments it was filled with. A bubble shows the
+// (BMG 9501 with the Mii in Text::Info +0x48, on mii_name) and the VR (point_2, point_sha_2), and its
+// own player comes back the same way (FillVRControl itself would play the row's appearing again). A bubble shows the
 // Mii of its MiiGroup* (+0x1A8) and index (+0x1AC) through RandomMatchingPlayer::SetMii 0x80607B58.
 void VrPageRow(uint32_t page, uint32_t index, uint32_t player, uint32_t team, uint32_t type, bool local);
 namespace {
 constexpr uint32_t kOthersFlipFrames = 180;
+constexpr uint32_t kStageMgrMiiGroup = 0x290;  // SELECTStageMgr: MiiGroup (12, index playerId)
 constexpr uint32_t kPaneCharaIcon = 0x808998F9, kPaneCharaIconShadow = 0x80899904, kPaneMiiName = 0x80899913;
 constexpr uint32_t kMiiNameMessage = 9501;
 constexpr uint32_t kGlobePlayers = 0x304, kGlobePlayerSize = 0x1B8, kGlobeMiiGroup = 0x1A8, kGlobeMiiIndex = 0x1AC;
@@ -1914,6 +1915,7 @@ struct OthersGroup {
     uint32_t loaded = 0;
     std::array<std::array<uint8_t, NetplayLobby::kMiiBytes>, NetplayLobby::kMaxOthers> mii{};
     std::array<bool, NetplayLobby::kMaxOthers> hasMii{};
+    std::array<uint8_t, NetplayLobby::kMaxOthers> defaultMii{};
 };
 OthersGroup g_vrOthers;     // with SELECTStageMgr (page 0x90), whose section has the VR page
 OthersGroup g_globeOthers;  // with GlobeSearch (page 0x8F)
@@ -1953,10 +1955,13 @@ uint32_t OthersMiiGroup(CpuContext* ctx, OthersGroup& g, uint32_t owner) {
     const auto& others = NetplayLobby::Others();
     const uint32_t count = uint32_t(std::min<size_t>(others.size(), NetplayLobby::kMaxOthers));
     for (uint32_t k = 0; k < count; ++k) {
-        if (k < g.loaded && g.hasMii[k] == others[k].hasMii && g.mii[k] == others[k].mii) continue;
+        if (k < g.loaded && g.hasMii[k] == others[k].hasMii && g.mii[k] == others[k].mii &&
+            g.defaultMii[k] == others[k].defaultMii)
+            continue;
         NetplayWfcImpl::LoadMiiInto(ctx, g.group, k, others[k]);
         g.mii[k] = others[k].mii;
         g.hasMii[k] = others[k].hasMii;
+        g.defaultMii[k] = others[k].defaultMii;
     }
     g.loaded = std::max(g.loaded, count);
     return g.group;
@@ -1972,6 +1977,7 @@ struct VrRowArgs { bool valid = false; uint32_t player = 0, team = 0, type = 0; 
 struct VrFlip {
     uint32_t page = 0, frames = 0;
     bool showingOthers = false;
+    std::array<bool, 12> flipped{};
     uint32_t next = 0;  // the first of the others the next turn shows
     std::array<VrRowArgs, 12> rows{};
 };
@@ -1985,8 +1991,9 @@ void CallSetMiiPane(CpuContext* ctx, uint32_t control, uint32_t pane, uint32_t g
     *ctx = saved;
 }
 
-void ShowOtherVrRow(CpuContext* ctx, uint32_t page, uint32_t row, uint32_t group, uint32_t k,
-                    const NetplayLobby::Other& other, uint32_t type) {
+// A row's Mii (index k of MiiGroup group), name and, vr != 0, VR, set as FillVRControl sets them but
+// without its animations (it plays the row's appearing again).
+void ShowVrRow(CpuContext* ctx, uint32_t page, uint32_t row, uint32_t group, uint32_t k, uint32_t vr) {
     const uint32_t control = page + kVrPageControls + row * kVrPageControlSize;
     CallSetMiiPane(ctx, control, kPaneCharaIcon, group, k);
     CallSetMiiPane(ctx, control, kPaneCharaIconShadow, group, k);
@@ -1999,10 +2006,24 @@ void ShowOtherVrRow(CpuContext* ctx, uint32_t page, uint32_t row, uint32_t group
     ctx->gpr[3] = control; ctx->gpr[4] = kPaneMiiName; ctx->gpr[5] = kMiiNameMessage; ctx->gpr[6] = info;
     InvokeIndirectCpu(MKW_GADDR(8063DCBC), ctx);
     *ctx = saved;
-    if (type == 1 && other.vr != 0) {
-        SetNumber(ctx, control, kPanePoint, kVrNumberMessage, other.vr);
-        SetNumber(ctx, control, kPanePointShadow, kVrNumberMessage, other.vr);
+    if (vr != 0) {
+        SetNumber(ctx, control, kPanePoint, kVrNumberMessage, vr);
+        SetNumber(ctx, control, kPanePointShadow, kVrNumberMessage, vr);
     }
+}
+
+// A VR page row's own player's VR: this game's, or the lobby's for a player of another game, or the
+// stock number (SELECTStageMgr's PlayerInfo +8); 0 for "---".
+uint32_t OwnRowVr(uint32_t mgr, uint32_t player, bool local) {
+    if (!mgr || player >= 12) return 0;
+    const uint32_t info = mgr + kStageMgrInfos + player * 0xC;
+    const uint16_t stock = Memory::Read16(info + 8);
+    if (stock == 0xFFFF) return 0;
+    const uint8_t aid = Memory::Read8(info), slot = Memory::Read8(info + 1);
+    uint32_t vr = 0;
+    if (local) vr = Netplay::OwnVr();
+    else if (slot == 0 && aid < NetplayLobby::kMaxAids) vr = NetplayLobby::Current().vr[aid];
+    return vr != 0 ? vr : stock;
 }
 
 // The globe's bubbles that show another player's Mii now: their own MiiGroup and index.
@@ -2015,12 +2036,13 @@ struct GlobeFlip {
 };
 GlobeFlip g_globeFlip;
 
+// The bubble's Mii panes, as RandomMatchingPlayer::SetMii 0x80607B58 sets them (chara,
+// chara_light_01, chara_light_02) but without the sound it ends with (UIControl::PlaySound): every
+// turn played the appearing sound again (user play-test, 09.12.2026).
+constexpr uint32_t kPaneChara = 0x80896F83, kPaneCharaLight1 = 0x80896F89, kPaneCharaLight2 = 0x80896F98;
 void CallGlobeSetMii(CpuContext* ctx, uint32_t bubble) {
-    const CpuContext saved = *ctx;
-    ctx->gpr[1] = saved.gpr[1] - 0x80;
-    ctx->gpr[3] = bubble;
-    MKW_GUEST_FUNC(80607B58)(ctx);  // RandomMatchingPlayer::SetMii
-    *ctx = saved;
+    const uint32_t group = Memory::Read32(bubble + kGlobeMiiGroup), index = Memory::Read32(bubble + kGlobeMiiIndex);
+    for (const uint32_t pane : {kPaneChara, kPaneCharaLight1, kPaneCharaLight2}) CallSetMiiPane(ctx, bubble, pane, group, index);
 }
 
 bool GlobeBubbleShowing(CpuContext* ctx, uint32_t bubble) {
@@ -2056,8 +2078,6 @@ void VrPageRow(uint32_t page, uint32_t index, uint32_t player, uint32_t team, ui
     g_vrFlip.rows[index] = VrRowArgs{true, player, team, type, local};
 }
 
-extern "C" void Netplay_FillVrControl_8064ab08(CpuContext* ctx);
-
 // Pages::VR::AfterControlUpdate: every 3 s the first rows switch between their players and the others.
 extern "C" void Netplay_VrPageAfterControlUpdate_8064aac4(CpuContext* ctx) {
     const uint32_t page = ctx->gpr[3];
@@ -2079,7 +2099,8 @@ extern "C" void Netplay_VrPageAfterControlUpdate_8064aac4(CpuContext* ctx) {
         uint32_t shown = 0;
         for (uint32_t row = 0; row < 12 && g.next < count; ++row) {
             if (!g.rows[row].valid) continue;
-            ShowOtherVrRow(ctx, page, row, group, g.next, others[g.next], g.rows[row].type);
+            ShowVrRow(ctx, page, row, group, g.next, g.rows[row].type == 1 ? others[g.next].vr : 0);
+            g.flipped[row] = true;
             ++g.next, ++shown;
         }
         if (g.next >= count) g.next = 0;
@@ -2089,14 +2110,15 @@ extern "C" void Netplay_VrPageAfterControlUpdate_8064aac4(CpuContext* ctx) {
             RT_LOGF("netplay", "vr page: %u row(s) show players %u-%u past 12 (then their own again)\n", shown, first + 1,
                     first + shown);
     } else if (g.showingOthers) {
-        const auto rows = g.rows;
-        for (uint32_t k = 0; k < 12; ++k) {
-            if (!rows[k].valid) continue;
-            const CpuContext saved = *ctx;
-            ctx->gpr[3] = page; ctx->gpr[4] = k; ctx->gpr[5] = rows[k].player; ctx->gpr[6] = rows[k].team;
-            ctx->gpr[7] = rows[k].type; ctx->gpr[8] = rows[k].local ? 1 : 0;
-            Netplay_FillVrControl_8064ab08(ctx);
-            *ctx = saved;
+        // Back to the rows' own players (the page's MiiGroup: SELECTStageMgr +0x290, index playerId).
+        const uint32_t mgr = PageOf(CurrentSection(), kPageSelectStageMgr);
+        for (uint32_t row = 0; row < 12; ++row) {
+            if (!g.flipped[row]) continue;
+            g.flipped[row] = false;
+            const VrRowArgs& own = g.rows[row];
+            if (!mgr || own.player >= 12) continue;
+            ShowVrRow(ctx, page, row, mgr + kStageMgrMiiGroup, own.player,
+                      own.type == 1 ? OwnRowVr(mgr, own.player, own.local) : 0);
         }
         g.showingOthers = false;
     }

@@ -1039,7 +1039,17 @@ Steps, each with a headless test and a play-test:
      (SetMiiPane 0x8063E3DC on chara_icon / chara_icon_sha), name (BMG 9501 with the Mii), VR; its
      own player comes back through FillVRControl. Test others-ww-c (f3.ps1 -Worldwide -Fakes 22
      -Show): the host's 12 bubbles and 12 rows show players 1-12 past 12, the joiner's 2 rows show
-     1-2, 3-4, ... 9-10; the races agree. Headless only; how it looks is still to be play-tested.
+     1-2, 3-4, ... 9-10; the races agree. Play-test (09.12.2026): every Mii looked the same and each
+     turn played the bubbles' appearing sound again. Now a fake player past 12 shows one of the
+     game's 6 default Miis (Others entry +5, MiiGroup::LoadDefaultMii's index) instead of the
+     template's, a bubble's Mii panes (chara, chara_light_01/02) are set without SetMii (it ends
+     with UIControl::PlaySound), and a VR row goes back to its own player without FillVRControl
+     (it plays the row's animations again, AnimationGroup::PlayAnimationAtFrame). Test others-ww-d.
+   - **"a model could not join its scene group" in the menus (09.12.2026, `scene_groups.cpp`):**
+     not a full group: RendererMenu::DrawModels inserts its scene's group 0 again every frame
+     (ScnMgr::InsertGroup 0x80564140) while it is still in, and ScnGroup::Insert refuses a model
+     that has a parent (+4). Stock and harmless (it stays drawn); no longer logged. The missing
+     karts a player saw on character select in the second of two windows have no log trace yet.
    - **Play-test tools for one PC (08.12.2026, `play-netplay-menu.ps1`, `netplay_lobby.cpp`):**
      - `-Bot friend-join` / `-Bot friend-host [-StartPlayers N] [-Mode 0-3]`: a headless friend. The
        window and the bot keep their saves in `build-logs/netplay/friend-saves` (codes and registered

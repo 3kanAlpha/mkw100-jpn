@@ -44,7 +44,9 @@
 #               they join your friend room once you open it.
 # -ShowFakes (with -FakePlayers): the fake players also show in your menus (the globe, the vote,
 #               the friend room page), as many as fit the 12-player view, each a copy of the bot;
-#               in a friend room up to 12 more fill the bubbles' second row (-FakePlayers 22)
+#               in a friend room up to 12 more fill the bubbles' second row (-FakePlayers 22),
+#               on the Worldwide globe and the VR page they take turns with the first 12 every 3 s
+#               (the ones past 12 each show one of the game's default Miis)
 #               (its Mii, racer and vote): a full room's look on one PC. The lobby makes them from
 #               the bot's room packets (netplay_lobby.cpp, puppets), so your game must host: not
 #               with friend-host.

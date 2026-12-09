@@ -110,9 +110,11 @@ struct FriendPresence {
 // The group's members past this game's view (games and visible fakes, up to kMaxOthers), as the lobby
 // last said: for the friend room page's second row of Mii bubbles. Empty out of a group.
 constexpr uint32_t kMaxOthers = 12;  // the stock friend room page's guest bubbles
+constexpr uint32_t kDefaultMiis = 6;  // the game's default Miis (MiiGroup::LoadDefaultMii's index)
 struct Other {
     uint32_t vr = 0;
-    bool hasMii = false;  // false: its game sent none (a default Mii stands in)
+    bool hasMii = false;  // false: its game sent none (default Mii defaultMii stands in)
+    uint8_t defaultMii = 0;
     std::array<uint8_t, kMiiBytes> mii{};
 };
 const std::vector<Other>& Others();
