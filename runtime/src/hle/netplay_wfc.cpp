@@ -888,15 +888,15 @@ void CallBubble(CpuContext* ctx, uint32_t function, uint32_t bubble, uint32_t in
     *ctx = saved;
 }
 
-// The Mii of guest bubble `other`: MiiGroup::LoadMii(group, index, RFL::StoreData*) 0x805FA610, or
-// LoadDefaultMii(group, index, 0) 0x805FA748 when its game sent none.
-void LoadOtherMii(CpuContext* ctx, uint32_t manager, uint32_t other, const NetplayLobby::Other& from) {
+// A Mii into MiiGroup `group` at `index`: MiiGroup::LoadMii(group, index, RFL::StoreData*)
+// 0x805FA610, or LoadDefaultMii(group, index, 0) 0x805FA748 when its game sent none.
+void LoadMiiInto(CpuContext* ctx, uint32_t group, uint32_t index, const NetplayLobby::Other& from) {
     const CpuContext saved = *ctx;
     ctx->gpr[1] = saved.gpr[1] - 0xA0;
     const uint32_t data = ctx->gpr[1] + 0x20;
     for (uint32_t i = 0; i < NetplayLobby::kMiiBytes; ++i) Memory::Write8(data + i, from.mii[i]);
-    ctx->gpr[3] = manager + kRoomMgrMiiGroup;
-    ctx->gpr[4] = other * 2 + 1;
+    ctx->gpr[3] = group;
+    ctx->gpr[4] = index;
     if (from.hasMii) {
         ctx->gpr[5] = data;
         MKW_GUEST_FUNC(805FA610)(ctx);
@@ -905,6 +905,11 @@ void LoadOtherMii(CpuContext* ctx, uint32_t manager, uint32_t other, const Netpl
         MKW_GUEST_FUNC(805FA748)(ctx);
     }
     *ctx = saved;
+}
+
+// The Mii of guest bubble `other` (the room page's MiiGroup, index other * 2 + 1).
+void LoadOtherMii(CpuContext* ctx, uint32_t manager, uint32_t other, const NetplayLobby::Other& from) {
+    LoadMiiInto(ctx, manager + kRoomMgrMiiGroup, other * 2 + 1, from);
 }
 
 // After the manager's AfterControlUpdate: the second row follows NetplayLobby::Others.
@@ -1882,11 +1887,299 @@ void SetNumber(CpuContext* ctx, uint32_t control, uint32_t pane, uint32_t bmg, u
 }
 }  // namespace
 
+// ---- Players past 12 on the VR page and the Worldwide globe ----
+//
+// The VR page (page 0x91: 12 rows) and the globe of a Worldwide search (Pages::GlobeSearch, page
+// 0x8F: 12 bubbles, RandomMatchingPlayer at +0x304, 0x1B8 each) have a place for 12 players. Past
+// 12 (NetplayLobby::Others: the room's players past this game's view) they take turns: every 3 s
+// the first rows / the showing bubbles switch to the other players and back. The others' Miis go
+// into a MiiGroup of their own (0x98 bytes, MiiGroup::MiiGroup 0x805F9E78, Init(group, 12, 4, heap)
+// 0x805FA04C), made with the page that shows them (see MakeOthersGroup). A VR row is filled as FillVRControl fills it: the Mii's face
+// (LayoutUIControl::SetMiiPane 0x8063E3DC on chara_icon and chara_icon_sha, texture 2), its name
+// (BMG 9501 with the Mii in Text::Info +0x48, on mii_name) and the VR (point_2, point_sha_2); its own
+// player comes back through FillVRControl with the arguments it was filled with. A bubble shows the
+// Mii of its MiiGroup* (+0x1A8) and index (+0x1AC) through RandomMatchingPlayer::SetMii 0x80607B58.
+void VrPageRow(uint32_t page, uint32_t index, uint32_t player, uint32_t team, uint32_t type, bool local);
+namespace {
+constexpr uint32_t kOthersFlipFrames = 180;
+constexpr uint32_t kPaneCharaIcon = 0x808998F9, kPaneCharaIconShadow = 0x80899904, kPaneMiiName = 0x80899913;
+constexpr uint32_t kMiiNameMessage = 9501;
+constexpr uint32_t kGlobePlayers = 0x304, kGlobePlayerSize = 0x1B8, kGlobeMiiGroup = 0x1A8, kGlobeMiiIndex = 0x1AC;
+
+// A MiiGroup of the others' Miis (index k: NetplayLobby::Others()[k]), made with a page: during its
+// OnInit, as the page makes its own (the current heap: the section's; at run time the heaps refuse,
+// "DAME DAME", eggExpHeap.cpp:174, test others-ww-a). It goes with the page's section.
+struct OthersGroup {
+    uint32_t owner = 0, group = 0;  // the page it was made with; 0: none
+    uint32_t loaded = 0;
+    std::array<std::array<uint8_t, NetplayLobby::kMiiBytes>, NetplayLobby::kMaxOthers> mii{};
+    std::array<bool, NetplayLobby::kMaxOthers> hasMii{};
+};
+OthersGroup g_vrOthers;     // with SELECTStageMgr (page 0x90), whose section has the VR page
+OthersGroup g_globeOthers;  // with GlobeSearch (page 0x8F)
+
+void MakeOthersGroup(CpuContext* ctx, OthersGroup& g, uint32_t owner, const char* what) {
+    g = OthersGroup{};
+    const CpuContext saved = *ctx;
+    ctx->gpr[1] = saved.gpr[1] - 0x80;
+    ctx->gpr[3] = 0x98;
+    ctx->gpr[4] = 4;
+    ctx->gpr[5] = 0;  // the current heap
+    MKW_GUEST_FUNC(80229814)(ctx);  // EGG::Heap::Alloc(size, align, heap)
+    const uint32_t group = ctx->gpr[3];
+    if (NetplayWfcImpl::GuestRam(group)) {
+        ctx->gpr[1] = saved.gpr[1] - 0x80;
+        ctx->gpr[3] = group;
+        MKW_GUEST_FUNC(805F9E78)(ctx);  // MiiGroup::MiiGroup
+        ctx->gpr[1] = saved.gpr[1] - 0x80;
+        ctx->gpr[3] = group;
+        ctx->gpr[4] = NetplayLobby::kMaxOthers;
+        ctx->gpr[5] = 4;
+        ctx->gpr[6] = 0;  // the current heap, as the pages' own
+        MKW_GUEST_FUNC(805FA04C)(ctx);  // MiiGroup::Init
+    }
+    *ctx = saved;
+    if (!NetplayWfcImpl::GuestRam(group) || Memory::Read32(group + NetplayWfcImpl::kMiiGroupCount) != NetplayLobby::kMaxOthers) {
+        RT_LOGF("netplay", "wfc: no Mii group for the players past 12 on the %s; it keeps 12\n", what);
+        return;
+    }
+    g.owner = owner;
+    g.group = group;
+}
+
+// The others' Miis in g's group (made with page `owner`), or 0.
+uint32_t OthersMiiGroup(CpuContext* ctx, OthersGroup& g, uint32_t owner) {
+    if (!g.group || g.owner != owner) return 0;
+    const auto& others = NetplayLobby::Others();
+    const uint32_t count = uint32_t(std::min<size_t>(others.size(), NetplayLobby::kMaxOthers));
+    for (uint32_t k = 0; k < count; ++k) {
+        if (k < g.loaded && g.hasMii[k] == others[k].hasMii && g.mii[k] == others[k].mii) continue;
+        NetplayWfcImpl::LoadMiiInto(ctx, g.group, k, others[k]);
+        g.mii[k] = others[k].mii;
+        g.hasMii[k] = others[k].hasMii;
+    }
+    g.loaded = std::max(g.loaded, count);
+    return g.group;
+}
+
+uint32_t OthersMii(uint32_t group, uint32_t k) {
+    const uint32_t miis = Memory::Read32(group + 4);
+    return NetplayWfcImpl::GuestRam(miis) ? Memory::Read32(miis + k * 4) : 0;
+}
+
+// The VR page's rows as FillVRControl filled them, and whether they show the others now.
+struct VrRowArgs { bool valid = false; uint32_t player = 0, team = 0, type = 0; bool local = false; };
+struct VrFlip {
+    uint32_t page = 0, frames = 0;
+    bool showingOthers = false;
+    uint32_t next = 0;  // the first of the others the next turn shows
+    std::array<VrRowArgs, 12> rows{};
+};
+VrFlip g_vrFlip;
+
+void CallSetMiiPane(CpuContext* ctx, uint32_t control, uint32_t pane, uint32_t group, uint32_t index) {
+    const CpuContext saved = *ctx;
+    ctx->gpr[1] = saved.gpr[1] - 0x80;
+    ctx->gpr[3] = control; ctx->gpr[4] = pane; ctx->gpr[5] = group; ctx->gpr[6] = index; ctx->gpr[7] = 2;
+    MKW_GUEST_FUNC(8063E3DC)(ctx);
+    *ctx = saved;
+}
+
+void ShowOtherVrRow(CpuContext* ctx, uint32_t page, uint32_t row, uint32_t group, uint32_t k,
+                    const NetplayLobby::Other& other, uint32_t type) {
+    const uint32_t control = page + kVrPageControls + row * kVrPageControlSize;
+    CallSetMiiPane(ctx, control, kPaneCharaIcon, group, k);
+    CallSetMiiPane(ctx, control, kPaneCharaIconShadow, group, k);
+    // The name: BMG 9501 with the Mii in the Text::Info (as FillVRControl).
+    const CpuContext saved = *ctx;
+    const uint32_t info = (saved.gpr[1] - 0x200) & ~0xFu;
+    for (uint32_t i = 0; i < 0xC4; i += 4) Memory::Write32(info + i, 0);
+    Memory::Write32(info + 0x48, OthersMii(group, k));
+    ctx->gpr[1] = info - 0x80;
+    ctx->gpr[3] = control; ctx->gpr[4] = kPaneMiiName; ctx->gpr[5] = kMiiNameMessage; ctx->gpr[6] = info;
+    InvokeIndirectCpu(MKW_GADDR(8063DCBC), ctx);
+    *ctx = saved;
+    if (type == 1 && other.vr != 0) {
+        SetNumber(ctx, control, kPanePoint, kVrNumberMessage, other.vr);
+        SetNumber(ctx, control, kPanePointShadow, kVrNumberMessage, other.vr);
+    }
+}
+
+// The globe's bubbles that show another player's Mii now: their own MiiGroup and index.
+struct GlobeFlip {
+    uint32_t page = 0, frames = 0, group = 0;
+    bool showingOthers = false;
+    uint32_t next = 0;  // the first of the others the next turn shows
+    std::array<bool, 12> flipped{};
+    std::array<uint32_t, 12> ownGroup{}, ownIndex{};
+};
+GlobeFlip g_globeFlip;
+
+void CallGlobeSetMii(CpuContext* ctx, uint32_t bubble) {
+    const CpuContext saved = *ctx;
+    ctx->gpr[1] = saved.gpr[1] - 0x80;
+    ctx->gpr[3] = bubble;
+    MKW_GUEST_FUNC(80607B58)(ctx);  // RandomMatchingPlayer::SetMii
+    *ctx = saved;
+}
+
+bool GlobeBubbleShowing(CpuContext* ctx, uint32_t bubble) {
+    const CpuContext saved = *ctx;
+    ctx->gpr[1] = saved.gpr[1] - 0x80;
+    ctx->gpr[3] = bubble;
+    MKW_GUEST_FUNC(80607BE4)(ctx);  // RandomMatchingPlayer::IsShowing
+    const bool showing = (ctx->gpr[3] & 0xFF) != 0;
+    *ctx = saved;
+    return showing;
+}
+
+// The bubbles back to their own players (also before the page goes: the others' group goes with the scene).
+void GlobeRestore(CpuContext* ctx, uint32_t page) {
+    GlobeFlip& g = g_globeFlip;
+    if (g.page != page) return;
+    for (uint32_t k = 0; k < 12; ++k) {
+        if (!g.flipped[k]) continue;
+        g.flipped[k] = false;
+        const uint32_t bubble = page + kGlobePlayers + k * kGlobePlayerSize;
+        if (Memory::Read32(bubble + kGlobeMiiGroup) != g.group) continue;  // the page set it again itself
+        Memory::Write32(bubble + kGlobeMiiGroup, g.ownGroup[k]);
+        Memory::Write32(bubble + kGlobeMiiIndex, g.ownIndex[k]);
+        CallGlobeSetMii(ctx, bubble);
+    }
+    g.showingOthers = false;
+}
+}  // namespace
+
+void VrPageRow(uint32_t page, uint32_t index, uint32_t player, uint32_t team, uint32_t type, bool local) {
+    if (index >= 12) return;
+    if (g_vrFlip.page != page) g_vrFlip = VrFlip{page};
+    g_vrFlip.rows[index] = VrRowArgs{true, player, team, type, local};
+}
+
+extern "C" void Netplay_FillVrControl_8064ab08(CpuContext* ctx);
+
+// Pages::VR::AfterControlUpdate: every 3 s the first rows switch between their players and the others.
+extern "C" void Netplay_VrPageAfterControlUpdate_8064aac4(CpuContext* ctx) {
+    const uint32_t page = ctx->gpr[3];
+    MKW_GUEST_NEXT(8064AAC4)(ctx);
+    if (!Netplay::WfcMenus()) return;
+    VrFlip& g = g_vrFlip;
+    if (g.page != page) return;  // no row filled on this page yet
+    const auto& others = NetplayLobby::Others();
+    const uint32_t count = uint32_t(std::min<size_t>(others.size(), 12));
+    if (count == 0 && !g.showingOthers) return;
+    if (++g.frames < kOthersFlipFrames && count != 0) return;
+    g.frames = 0;
+    if (!g.showingOthers && count != 0) {
+        const uint32_t group = OthersMiiGroup(ctx, g_vrOthers, PageOf(CurrentSection(), kPageSelectStageMgr));
+        if (!group) return;
+        // The page's rows show the next of the others; with fewer rows than others, they take turns.
+        if (g.next >= count) g.next = 0;
+        const uint32_t first = g.next;
+        uint32_t shown = 0;
+        for (uint32_t row = 0; row < 12 && g.next < count; ++row) {
+            if (!g.rows[row].valid) continue;
+            ShowOtherVrRow(ctx, page, row, group, g.next, others[g.next], g.rows[row].type);
+            ++g.next, ++shown;
+        }
+        if (g.next >= count) g.next = 0;
+        g.showingOthers = shown != 0;
+        static uint32_t logged = 0;
+        if (shown && logged++ < 6)
+            RT_LOGF("netplay", "vr page: %u row(s) show players %u-%u past 12 (then their own again)\n", shown, first + 1,
+                    first + shown);
+    } else if (g.showingOthers) {
+        const auto rows = g.rows;
+        for (uint32_t k = 0; k < 12; ++k) {
+            if (!rows[k].valid) continue;
+            const CpuContext saved = *ctx;
+            ctx->gpr[3] = page; ctx->gpr[4] = k; ctx->gpr[5] = rows[k].player; ctx->gpr[6] = rows[k].team;
+            ctx->gpr[7] = rows[k].type; ctx->gpr[8] = rows[k].local ? 1 : 0;
+            Netplay_FillVrControl_8064ab08(ctx);
+            *ctx = saved;
+        }
+        g.showingOthers = false;
+    }
+}
+REGISTER_NATIVE_WRAPPER_AS(0x8064AAC4, Netplay_VrPageAfterControlUpdate_8064aac4, "Netplay_VrPageAfterControlUpdate_8064aac4");
+
+// Pages::GlobeSearch::AfterControlUpdate: every 3 s the showing bubbles switch to the others and back.
+extern "C" void Netplay_GlobeAfterControlUpdate_806092c0(CpuContext* ctx) {
+    const uint32_t page = ctx->gpr[3];
+    MKW_GUEST_NEXT(806092C0)(ctx);
+    if (!Netplay::WfcMenus()) return;
+    GlobeFlip& g = g_globeFlip;
+    if (g.page != page) {
+        g = GlobeFlip{page};
+    }
+    const auto& others = NetplayLobby::Others();
+    const uint32_t count = uint32_t(std::min<size_t>(others.size(), 12));
+    if (count == 0 && !g.showingOthers) return;
+    if (++g.frames < kOthersFlipFrames && count != 0) return;
+    g.frames = 0;
+    if (g.showingOthers || count == 0) {
+        GlobeRestore(ctx, page);
+        return;
+    }
+    const uint32_t group = OthersMiiGroup(ctx, g_globeOthers, page);
+    if (!group) return;
+    g.group = group;
+    // The showing bubbles show the next of the others; with fewer bubbles than others, they take turns.
+    if (g.next >= count) g.next = 0;
+    const uint32_t first = g.next;
+    uint32_t shown = 0;
+    for (uint32_t b = 0; b < 12 && g.next < count; ++b) {
+        const uint32_t bubble = page + kGlobePlayers + b * kGlobePlayerSize;
+        if (!GlobeBubbleShowing(ctx, bubble)) continue;
+        g.ownGroup[b] = Memory::Read32(bubble + kGlobeMiiGroup);
+        g.ownIndex[b] = Memory::Read32(bubble + kGlobeMiiIndex);
+        Memory::Write32(bubble + kGlobeMiiGroup, group);
+        Memory::Write32(bubble + kGlobeMiiIndex, g.next);
+        CallGlobeSetMii(ctx, bubble);
+        g.flipped[b] = true;
+        ++g.next, ++shown;
+    }
+    if (g.next >= count) g.next = 0;
+    g.showingOthers = shown != 0;
+    static uint32_t logged = 0;
+    if (shown && logged++ < 6)
+        RT_LOGF("netplay", "globe: %u bubble(s) show players %u-%u past 12 (then their own again)\n", shown, first + 1,
+                first + shown);
+}
+REGISTER_NATIVE_WRAPPER_AS(0x806092C0, Netplay_GlobeAfterControlUpdate_806092c0, "Netplay_GlobeAfterControlUpdate_806092c0");
+
+// SELECTStageMgr::OnInit / GlobeSearch::OnInit: the Mii group for the players past 12, with the page's own.
+extern "C" void Netplay_SelectStageMgrOnInit_8064fcfc(CpuContext* ctx) {
+    const uint32_t page = ctx->gpr[3];
+    MKW_GUEST_NEXT(8064FCFC)(ctx);
+    if (Netplay::WfcMenus()) MakeOthersGroup(ctx, g_vrOthers, page, "VR page");
+}
+REGISTER_NATIVE_WRAPPER_AS(0x8064FCFC, Netplay_SelectStageMgrOnInit_8064fcfc, "Netplay_SelectStageMgrOnInit_8064fcfc");
+extern "C" void Netplay_GlobeOnInit_80608268(CpuContext* ctx) {
+    const uint32_t page = ctx->gpr[3];
+    MKW_GUEST_NEXT(80608268)(ctx);
+    if (Netplay::WfcMenus()) MakeOthersGroup(ctx, g_globeOthers, page, "globe");
+}
+REGISTER_NATIVE_WRAPPER_AS(0x80608268, Netplay_GlobeOnInit_80608268, "Netplay_GlobeOnInit_80608268");
+
+// Pages::GlobeSearch::BeforeExitAnimations / OnActivate: its bubbles back to their own Miis.
+extern "C" void Netplay_GlobeBeforeExit_80608d1c(CpuContext* ctx) {
+    GlobeRestore(ctx, ctx->gpr[3]);
+    MKW_GUEST_NEXT(80608D1C)(ctx);
+}
+REGISTER_NATIVE_WRAPPER_AS(0x80608D1C, Netplay_GlobeBeforeExit_80608d1c, "Netplay_GlobeBeforeExit_80608d1c");
+extern "C" void Netplay_GlobeOnActivate_80608494(CpuContext* ctx) {
+    GlobeRestore(ctx, ctx->gpr[3]);
+    MKW_GUEST_NEXT(80608494)(ctx);
+}
+REGISTER_NATIVE_WRAPPER_AS(0x80608494, Netplay_GlobeOnActivate_80608494, "Netplay_GlobeOnActivate_80608494");
+
 // Pages::VR::FillVRControl(page, index, playerId, team, type, isLocal): type 1 shows the VR.
 extern "C" void Netplay_FillVrControl_8064ab08(CpuContext* ctx) {
     const uint32_t page = ctx->gpr[3], index = ctx->gpr[4], player = ctx->gpr[5];
     const uint32_t type = ctx->gpr[7] & 0xFF;
     const bool local = (ctx->gpr[8] & 0xFF) != 0;
+    VrPageRow(page, index, player, ctx->gpr[6], type, local);
     MKW_GUEST_NEXT(8064AB08)(ctx);
     if (!Netplay::WfcMenus() || type != 1 || index >= 12 || player >= 12) return;
     const uint32_t mgr = PageOf(CurrentSection(), kPageSelectStageMgr);

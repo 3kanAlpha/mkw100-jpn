@@ -1025,9 +1025,21 @@ Steps, each with a headless test and a play-test:
      0x805D987C, SetTarget 0x805D9994, Leave 0x805D99F8) as a second row at y 80 below the first
      (y 140; a hook on the bubble's OnUpdate 0x805D9700 keeps it there). Visible fakes now go up to
      24, so one PC can fill both rows. Test bub-b (f3.ps1 -Fakes 22 -Show, 24 players): the host's
-     page 12 + a second row of 12, the joiner's 2 + 12; the race of 100 agrees. Not yet: the
-     Worldwide globe (Pages::GlobeSearch 0x8F: 12 bubbles on a circle, no guest bubbles) and the
-     VR page (12 rows). Headless only; how the second row looks is still to be play-tested.
+     page 12 + a second row of 12, the joiner's 2 + 12; the race of 100 agrees. Headless only; how
+     the second row looks is still to be play-tested.
+   - **Players past 12 on the globe and the VR page (09.12.2026, `netplay_wfc.cpp`):** the Worldwide
+     globe (Pages::GlobeSearch 0x8F: 12 RandomMatchingPlayer bubbles on a circle) and the VR page
+     (page 0x91: 12 rows) have no room for more, so the players past 12 (the same Others message)
+     take turns: every 3 s the showing bubbles / filled rows switch to the next of the others and
+     then back to their own players. Their Miis go into a MiiGroup of 12 of their own, made in the
+     pages' OnInit (SELECTStageMgr 0x8064FCFC, GlobeSearch 0x80608268) from the current heap, as
+     the pages make theirs (made later, the heap panics: "DAME DAME", eggExpHeap.cpp:174, test
+     others-ww-a). A bubble points at it (+0x1A8 group, +0x1AC index, then SetMii 0x80607B58) and
+     gets its own back before the page goes. A row is filled as FillVRControl fills it: Mii face
+     (SetMiiPane 0x8063E3DC on chara_icon / chara_icon_sha), name (BMG 9501 with the Mii), VR; its
+     own player comes back through FillVRControl. Test others-ww-c (f3.ps1 -Worldwide -Fakes 22
+     -Show): the host's 12 bubbles and 12 rows show players 1-12 past 12, the joiner's 2 rows show
+     1-2, 3-4, ... 9-10; the races agree. Headless only; how it looks is still to be play-tested.
    - **Play-test tools for one PC (08.12.2026, `play-netplay-menu.ps1`, `netplay_lobby.cpp`):**
      - `-Bot friend-join` / `-Bot friend-host [-StartPlayers N] [-Mode 0-3]`: a headless friend. The
        window and the bot keep their saves in `build-logs/netplay/friend-saves` (codes and registered
