@@ -577,6 +577,39 @@ uint32_t FriendRoomRacers(uint32_t players) {
     return std::clamp<uint32_t>(wanted, std::max<uint32_t>(players, 2), NetplayLobby::kMaxFriendPlayers);
 }
 
+bool OwnMii(CpuContext* ctx, std::array<uint8_t, NetplayLobby::kMiiBytes>& mii);
+uint32_t CurrentLicense();
+
+// This game's name in the room's race (the roster: the others' results show it, netplay.cpp): its
+// licence Mii's name (RFL StoreData +2, 10 UTF-16BE characters) in UTF-8, cut to the roster's 15
+// bytes, or --netplay-name when given (the default "Player" is not).
+std::string RoomName(CpuContext* ctx) {
+    const std::string given = Netplay::PlayerName();
+    if (given != "Player") return given;
+    static std::string name;
+    static uint32_t forLicense = 0xFFFFFFFF;
+    const uint32_t license = CurrentLicense();
+    if (license != forLicense) {
+        forLicense = license;
+        name.clear();
+        std::array<uint8_t, NetplayLobby::kMiiBytes> mii{};
+        if (OwnMii(ctx, mii)) {
+            for (uint32_t i = 0; i < 10; ++i) {
+                const uint32_t c = uint32_t(mii[2 + 2 * i]) << 8 | mii[3 + 2 * i];
+                if (c == 0) break;
+                std::string utf8;
+                if (c < 0x80) utf8 = char(c);
+                else if (c < 0x800) utf8 = {char(0xC0 | c >> 6), char(0x80 | (c & 0x3F))};
+                else utf8 = {char(0xE0 | c >> 12), char(0x80 | ((c >> 6) & 0x3F)), char(0x80 | (c & 0x3F))};
+                if (name.size() + utf8.size() > NetplayWire::kNameBytes - 1) break;
+                name += utf8;
+            }
+        }
+        RT_LOGF("netplay", "wfc: this game's name in the room: \"%s\"\n", name.empty() ? given.c_str() : name.c_str());
+    }
+    return name.empty() ? given : name;
+}
+
 void RaceRoomFrame(CpuContext* ctx, uint32_t section) {
     static bool linked = false, started = false, sawUndecided = false;
     static uint32_t linkedGroup = 0, linkedPort = 0, lastSection = 0, sentRacer = 0xFFFF;
@@ -627,7 +660,7 @@ void RaceRoomFrame(CpuContext* ctx, uint32_t section) {
     const uint32_t handler = Memory::Read32(kSelectHandler);
     if (!linked && members >= 2 && NetplayLobby::Suspended() && GuestRam(handler)) {
         Netplay::PanelPlayer player;
-        player.name = Netplay::PlayerName();
+        player.name = RoomName(ctx);
         player.character = Memory::Read8(handler + kSelectOwnCharacter);
         player.vehicle = Memory::Read8(handler + kSelectOwnVehicle);
         if (group.hostAddress.empty() || group.hostRoomPort == 0) return;
@@ -650,7 +683,7 @@ void RaceRoomFrame(CpuContext* ctx, uint32_t section) {
         if (character <= 0x2F && vehicle <= 0x23 && racer != sentRacer) {
             sentRacer = racer;
             Netplay::PanelPlayer player;
-            player.name = Netplay::PlayerName();
+            player.name = RoomName(ctx);
             player.character = character;
             player.vehicle = vehicle;
             RT_LOGF("netplay", "wfc: racing as character 0x%02X, vehicle 0x%02X\n", character, vehicle);

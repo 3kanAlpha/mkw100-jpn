@@ -1050,8 +1050,18 @@ Steps, each with a headless test and a play-test:
      and VR rows (FillVRControl's isLocal). Test others-ww-e: the host turns 11 bubbles and rows,
      the joiner 1. Not yet past 12: the vote page (Pages::Vote, 12 VoteControls; its counter,
      FillVotesCounter 0x80644430, BMG 2009, counts the 12 of the view, and the host's roulette
-     only has their votes) and the results' names (a racer of a game past the view is a CPU in
-     Racedata, so CtrlRaceResult::FillName 0x807F52F4 shows its character).
+     only has their votes).
+   - **The other humans' names on the results (09.12.2026, `netplay.cpp`, `netplay_wfc.cpp`,
+     `custom_messages.cpp`):** every racer but a game's own is a CPU-type racer in Racedata (racer 0
+     is the real local one), so CtrlRaceResult::FillName 0x807F52F4 showed the character's name for
+     every other human, in the view or past it (play-test: "cpu names, not Mii names"). A game in a
+     Worldwide or friend room now joins the race room with its licence Mii's name (RFL StoreData
+     +2, UTF-8, 15 bytes; --netplay-name when given), and a human's results row (racers
+     0..humans-1 are the room's slots) gets the roster's name on its player_name pane through a
+     runtime message (CustomMessages::RacerNameBmg: ids 0x00FD0000 + racer, msg indices 0x7B00 +
+     racer, font of Common.bmg 9501). Hooked after CtrlRaceResult::Fill (its wrapper; Fill calls
+     FillName statically) and FillName (local_vs.cpp's rows past 12). Test names-ww-b: both games'
+     rows show "fake human" for the hub's players up to racer 22.
    - **"a model could not join its scene group" in the menus (09.12.2026, `scene_groups.cpp`):**
      not a full group: RendererMenu::DrawModels inserts its scene's group 0 again every frame
      (ScnMgr::InsertGroup 0x80564140) while it is still in, and ScnGroup::Insert refuses a model

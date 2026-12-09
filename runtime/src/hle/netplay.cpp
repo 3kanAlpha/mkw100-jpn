@@ -31,6 +31,7 @@
 
 #include "abi_bridge.h"
 #include "boot_race.h"
+#include "hle/custom_messages.h"
 #include "guest_abi/player_slots.h"
 #include "guest_function_imports.h"
 #include "local_vs.h"
@@ -2362,14 +2363,55 @@ extern "C" void Netplay_EffectsGessoVisibility_806b37cc(CpuContext* ctx) {
 }
 REGISTER_NATIVE_WRAPPER_AS(0x806B37CC, Netplay_EffectsGessoVisibility_806b37cc, "Netplay_EffectsGessoVisibility_806b37cc");
 
+// The room race's results: the other humans' names. Every racer but this game's own is a CPU-type
+// racer in Racedata (racer 0 is the real local one, see LocalRacer), so CtrlRaceResult::FillName
+// showed their characters' names (play-test 09.12.2026: "cpu names, not Mii names"). A human's row
+// (racers 0..humans-1 are the room's slots, as the host's Start numbered them) gets the name the
+// room's roster has for that slot (its game's licence Mii name, netplay_wfc.cpp), on the row's
+// "player_name" pane. This game's own row keeps the game's (its licence Mii).
+void NetplayResultName(CpuContext* ctx, uint32_t control, uint32_t racer) {
+    if (!g_menuRace || racer == g_netplaySlot || racer >= g_netplayHumans || !g_netplayHuman[racer]) return;
+    const NetplayRoomEntry* entry = nullptr;
+    for (const NetplayRoomEntry& e : g_room.list) if (e.slot == racer) entry = &e;
+    if (!entry || entry->name.empty()) return;
+    const uint32_t bmg = CustomMessages::RacerNameBmg(racer, entry->name);
+    if (!bmg || !NetplayGuestRam(control)) return;
+    constexpr uint32_t kNamePane = 0x808AA39F;  // "player_name" (local_vs.cpp's results rows)
+    const CpuContext saved = *ctx;
+    const uint32_t info = (saved.gpr[1] - 0x200) & ~0xFu;
+    for (uint32_t i = 0; i < 0xC4; i += 4) Memory::Write32(info + i, 0);
+    ctx->gpr[1] = info - 0x80;
+    ctx->gpr[3] = control; ctx->gpr[4] = kNamePane; ctx->gpr[5] = bmg; ctx->gpr[6] = info;
+    InvokeIndirectCpu(0x8063DCBCu, ctx);  // LayoutUIControl::SetTextBoxMessage
+    *ctx = saved;
+    static uint32_t logged = 0;
+    if (logged < 24) {
+        ++logged;
+        RT_LOGF("netplay", "results: racer %u shows the name \"%s\"\n", racer, entry->name.c_str());
+    }
+}
+
 // CtrlRaceResult::Fill(row, place, player): called directly by the leaderboard pages (GP/VS update and
 // total, WW update). It plays the orange "this is you" animation when that player's type is 0.
 extern "C" void Netplay_ResultFill_807f5fec(CpuContext* ctx) {
-    NetplayOwnTypeSwap swap;
-    static uint32_t viewLogCount = 0;
-    NetplayViewLog("result-fill", &viewLogCount, swap, 0);
-    MKW_GUEST_NEXT(807F5FEC)(ctx);
+    const uint32_t control = ctx->gpr[3], racer = ctx->gpr[5];
+    {
+        NetplayOwnTypeSwap swap;
+        static uint32_t viewLogCount = 0;
+        NetplayViewLog("result-fill", &viewLogCount, swap, 0);
+        MKW_GUEST_NEXT(807F5FEC)(ctx);
+    }
+    NetplayResultName(ctx, control, racer);
 }
+
+// CtrlRaceResult::FillName(row, player): local_vs.cpp fills the rows of results past 12 with it
+// (Fill calls it statically, which never reaches a wrapper; Fill's own wrapper covers that).
+extern "C" void Netplay_ResultFillName_807f52f4(CpuContext* ctx) {
+    const uint32_t control = ctx->gpr[3], racer = ctx->gpr[4];
+    MKW_GUEST_NEXT(807F52F4)(ctx);
+    NetplayResultName(ctx, control, racer);
+}
+REGISTER_NATIVE_WRAPPER_AS(0x807F52F4, Netplay_ResultFillName_807f52f4, "Netplay_ResultFillName_807f52f4");
 REGISTER_NATIVE_WRAPPER_AS(0x807F5FEC, Netplay_ResultFill_807f5fec, "Netplay_ResultFill_807f5fec");
 
 // The others are reached only through their vtables (a native hook on the function itself never
