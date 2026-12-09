@@ -321,17 +321,31 @@ if ($friendBot -and $windowProcs.Count -gt 0) {
             $environment.MKW100_NETPLAY_WFC_TEST_START_MODE = "$Mode"
         }
         if (!$Lobby) { $environment.MKW100_NETPLAY_LOBBY_SERVE = '7200' }
-        Start-Bot 'bot' @('--headless', '--boot-menu', '--race-auto', '--netplay-name=bot') $environment (Join-Path $friendSaves 'bot')
-        $botLog = Join-Path $out 'bot/stderr.txt'
+        # The bot can crash while it boots (09.12.2026: an access violation in the GPU driver, Dawn on
+        # D3D12, with the window rendering too): then it starts again, up to 3 times.
         $botCode = $null
-        for ($i = 0; $i -lt 300 -and !$botCode; ++$i) {
-            Start-Sleep -Seconds 1
-            try {
-                $stream = [IO.File]::Open($botLog, 'Open', 'Read', 'ReadWrite')
-                try { $text = ([IO.StreamReader]::new($stream)).ReadToEnd() } finally { $stream.Dispose() }
-                $m = [regex]::Match($text, $profilePattern)
-                if ($m.Success) { $botCode = $m.Groups[2].Value }
-            } catch {}
+        for ($attempt = 1; $attempt -le 3 -and !$botCode; ++$attempt) {
+            $botName = if ($attempt -eq 1) { 'bot' } else { "bot-$attempt" }
+            Start-Bot $botName @('--headless', '--boot-menu', '--race-auto', '--netplay-name=bot') $environment (Join-Path $friendSaves 'bot')
+            $botProcess = $script:helpers[-1]
+            $botLog = Join-Path $out "$botName/stderr.txt"
+            $crashed = $false
+            for ($i = 0; $i -lt 300 -and !$botCode -and !$crashed; ++$i) {
+                Start-Sleep -Seconds 1
+                try {
+                    $stream = [IO.File]::Open($botLog, 'Open', 'Read', 'ReadWrite')
+                    try { $text = ([IO.StreamReader]::new($stream)).ReadToEnd() } finally { $stream.Dispose() }
+                    $m = [regex]::Match($text, $profilePattern)
+                    if ($m.Success) { $botCode = $m.Groups[2].Value }
+                    elseif ($text -match 'crash artifacts written|Structured exception|OS::Panic') { $crashed = $true }
+                } catch {}
+                if ($botProcess.HasExited -and !$botCode) { $crashed = $true }
+            }
+            if ($crashed) {
+                if (!$botProcess.HasExited) { $botProcess.Kill(); $botProcess.WaitForExit(5000) | Out-Null }
+                Write-Host "The bot crashed while starting ($botLog)." -ForegroundColor Red
+                if ($attempt -lt 3) { Write-Host 'Starting it again.' -ForegroundColor Yellow; Start-Sleep -Seconds 2 }
+            }
         }
         if ($botCode) {
             Write-Host "The bot's friend code: $botCode" -ForegroundColor Green

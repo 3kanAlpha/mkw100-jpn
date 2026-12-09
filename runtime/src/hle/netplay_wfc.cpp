@@ -1905,6 +1905,7 @@ constexpr uint32_t kOthersFlipFrames = 180;
 constexpr uint32_t kStageMgrMiiGroup = 0x290;  // SELECTStageMgr: MiiGroup (12, index playerId)
 constexpr uint32_t kPaneCharaIcon = 0x808998F9, kPaneCharaIconShadow = 0x80899904, kPaneMiiName = 0x80899913;
 constexpr uint32_t kMiiNameMessage = 9501;
+constexpr uint32_t kGlobeLocalPlayers = 0x18C;
 constexpr uint32_t kGlobePlayers = 0x304, kGlobePlayerSize = 0x1B8, kGlobeMiiGroup = 0x1A8, kGlobeMiiIndex = 0x1AC;
 
 // A MiiGroup of the others' Miis (index k: NetplayLobby::Others()[k]), made with a page: during its
@@ -2098,7 +2099,7 @@ extern "C" void Netplay_VrPageAfterControlUpdate_8064aac4(CpuContext* ctx) {
         const uint32_t first = g.next;
         uint32_t shown = 0;
         for (uint32_t row = 0; row < 12 && g.next < count; ++row) {
-            if (!g.rows[row].valid) continue;
+            if (!g.rows[row].valid || g.rows[row].local) continue;  // this game's own rows stay
             ShowVrRow(ctx, page, row, group, g.next, g.rows[row].type == 1 ? others[g.next].vr : 0);
             g.flipped[row] = true;
             ++g.next, ++shown;
@@ -2150,7 +2151,11 @@ extern "C" void Netplay_GlobeAfterControlUpdate_806092c0(CpuContext* ctx) {
     if (g.next >= count) g.next = 0;
     const uint32_t first = g.next;
     uint32_t shown = 0;
-    for (uint32_t b = 0; b < 12 && g.next < count; ++b) {
+    // Not this game's own bubbles: the first GlobeSearch +0x18C (its local players, the licence's Mii
+    // in BeforeControlUpdate 0x80608D6C); the others' come after them. Play-test 09.12.2026: an other's
+    // Mii covered the player's own, even before anyone was found.
+    const uint32_t locals = std::min<uint32_t>(Memory::Read32(page + kGlobeLocalPlayers), 12);
+    for (uint32_t b = locals; b < 12 && g.next < count; ++b) {
         const uint32_t bubble = page + kGlobePlayers + b * kGlobePlayerSize;
         if (!GlobeBubbleShowing(ctx, bubble)) continue;
         g.ownGroup[b] = Memory::Read32(bubble + kGlobeMiiGroup);

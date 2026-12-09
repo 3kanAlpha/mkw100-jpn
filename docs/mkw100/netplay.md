@@ -1045,6 +1045,13 @@ Steps, each with a headless test and a play-test:
      template's, a bubble's Mii panes (chara, chara_light_01/02) are set without SetMii (it ends
      with UIControl::PlaySound), and a VR row goes back to its own player without FillVRControl
      (it plays the row's animations again, AnimationGroup::PlayAnimationAtFrame). Test others-ww-d.
+     Second play-test: an other's Mii covered the player's own bubble, even before anyone was found.
+     The turns now skip this game's own bubbles (the first GlobeSearch +0x18C, its local players)
+     and VR rows (FillVRControl's isLocal). Test others-ww-e: the host turns 11 bubbles and rows,
+     the joiner 1. Not yet past 12: the vote page (Pages::Vote, 12 VoteControls; its counter,
+     FillVotesCounter 0x80644430, BMG 2009, counts the 12 of the view, and the host's roulette
+     only has their votes) and the results' names (a racer of a game past the view is a CPU in
+     Racedata, so CtrlRaceResult::FillName 0x807F52F4 shows its character).
    - **"a model could not join its scene group" in the menus (09.12.2026, `scene_groups.cpp`):**
      not a full group: RendererMenu::DrawModels inserts its scene's group 0 again every frame
      (ScnMgr::InsertGroup 0x80564140) while it is still in, and ScnGroup::Insert refuses a model
