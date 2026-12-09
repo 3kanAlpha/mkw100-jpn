@@ -593,7 +593,12 @@ private:
     static uint32_t MaxPlayers(uint8_t mode) { return FriendRoom(mode) ? NetplayLobby::kMaxFriendPlayers : kMaxGroupPlayers; }
     static const char* ModeName(uint8_t mode) {
         if (FriendRoom(mode)) return "friend room";
-        return mode == uint8_t(NetplayLobby::Mode::Regional) ? "regional" : "worldwide";
+        switch (NetplayLobby::Mode(mode)) {
+            case NetplayLobby::Mode::Regional: return "regional VS";
+            case NetplayLobby::Mode::BattleWorldwide: return "worldwide battle";
+            case NetplayLobby::Mode::BattleRegional: return "regional battle";
+            default: return "worldwide VS";
+        }
     }
 
     // A friend room's id: random, as it is what friends join with (Presence shows it to them).

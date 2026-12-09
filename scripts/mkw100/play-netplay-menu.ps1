@@ -267,7 +267,16 @@ if ($Bot -eq 'worldwide-late' -and $Windows -gt 0) {
 }
 if ($worldwide -and $windowProcs.Count -gt 0 -and (($Lobby -and $Bot -eq 'worldwide') -or $FakePlayers -gt 0)) {
     if ($Bot -eq 'worldwide') { Write-Host 'In the window: Nintendo WFC > Worldwide > VS.' -ForegroundColor Yellow }
-    if (Wait-LogLine $windowLog 'lobby: searching' 900) {
+    # The first window that searches (with -Windows 2 the other may search later, or Battle: a room of its own).
+    $searchDeadline = (Get-Date).AddSeconds(900)
+    $searched = $null
+    while ($null -eq $searched -and (Get-Date) -lt $searchDeadline -and @($windowProcs | Where-Object { !$_.HasExited }).Count -gt 0) {
+        $searched = 0..($windowProcs.Count - 1) | Where-Object { Test-LogLine (Join-Path $out "w$_/stderr.txt") 'lobby: searching' } |
+            Select-Object -First 1
+        if ($null -eq $searched) { Start-Sleep -Seconds 1 }
+    }
+    if ($null -ne $searched) {
+        if ($windowProcs.Count -gt 1) { Write-Host "Window $($searched + 1) searches first." }
         if ($Lobby -and $Bot -eq 'worldwide') {
             if (Send-LobbyTrigger $triggerPort (Join-Path $out 'bot/stderr.txt')) {
                 Write-Host 'Your game searches: the bot goes online and joins you.'
