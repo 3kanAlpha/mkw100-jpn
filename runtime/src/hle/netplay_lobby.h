@@ -71,6 +71,10 @@ void Search(const std::string& host, uint16_t port, Mode mode, uint8_t localPlay
             const std::string& name, uint32_t group = 0);
 // This game's VR, sent with the search and every ping (the others' stock VR page shows it).
 void SetVr(uint32_t vr);
+// This game's course vote on the room's vote page (SELECTHandler's, -1: random), or none: sent with
+// every ping (at once when it changes), so the games whose view has no room for this game count it
+// (Other::voted / course; the vote page's players past 12).
+void SetVote(bool voted, int8_t course);
 // Leaves the group (and the search).
 void Leave();
 // No new members for the group (the host's vote started), or again.
@@ -115,6 +119,8 @@ struct Other {
     uint32_t vr = 0;
     bool hasMii = false;  // false: its game sent none (default Mii defaultMii stands in)
     uint8_t defaultMii = 0;
+    bool voted = false;   // its course vote on the room's vote page (SetVote), if any
+    int8_t course = -1;   // the voted course (-1: random)
     std::array<uint8_t, kMiiBytes> mii{};
 };
 const std::vector<Other>& Others();

@@ -86,6 +86,8 @@ constexpr uint32_t kSubHostAid = 0x22, kSubUserData = 0x23, kSubSuspended = 0x53
 constexpr uint32_t kUserHandler = 0x809C2108, kRh1Handler = 0x809C2118, kAidMask = 0x809C1F50;
 constexpr uint32_t kSelectHandler = 0x809C2100;    // RKNet::SELECTHandler*
 constexpr uint32_t kSelectOwnCharacter = 28, kSelectOwnVehicle = 29;  // its send packet: local player 0's racer
+constexpr uint32_t kSelectOwnVote = 30;            // s8: local player 0's course vote (-1 random)
+constexpr uint8_t kSelectNoVote = 0x43;             // a course vote not given yet
 constexpr uint32_t kSelectCourse = 60;             // s8: the vote's course, -1 until it is decided
 constexpr uint32_t kSectionWfcVote = 0x58;
 constexpr uint32_t kSectionFriendVote = 0x60;      // a friend room's VS vote (after the host's Start); + the mode
@@ -658,6 +660,12 @@ void RaceRoomFrame(CpuContext* ctx, uint32_t section) {
         Memory::Write32(roomHandler + kRoomRecvPackets + group.hostAid * 4, 1u << 24 | (Netplay::WfcFriendMode() & 0xFF) << 8 | 0x7Fu);
     }
     const uint32_t handler = Memory::Read32(kSelectHandler);
+    // This game's course vote, for the games whose view has no room for it (their vote pages count
+    // the whole room's votes; see "Players past 12 on the vote page").
+    {
+        const uint8_t vote = section == voteSection && GuestRam(handler) ? Memory::Read8(handler + kSelectOwnVote) : kSelectNoVote;
+        NetplayLobby::SetVote(vote != kSelectNoVote, int8_t(vote));
+    }
     if (!linked && members >= 2 && NetplayLobby::Suspended() && GuestRam(handler)) {
         Netplay::PanelPlayer player;
         player.name = RoomName(ctx);
@@ -1545,7 +1553,12 @@ int Netplay::WfcTestPad() {
         return 0;
     }
     ++reads;
-    return reads >= 60 && reads % 60 < 6 ? 1 : 0;  // a second on the page, then a tap each second
+    // MKW100_NETPLAY_WFC_TEST_HOST_VOTE_WAIT=N: the lobby host's game waits N seconds on the course
+    // pages first (the vote page's turns show the others' votes meanwhile).
+    static const char* waitText = std::getenv("MKW100_NETPLAY_WFC_TEST_HOST_VOTE_WAIT");
+    const NetplayLobby::Group& group = NetplayLobby::Current();
+    const uint32_t wait = waitText && group.id != 0 && group.myAid == group.hostAid ? uint32_t(std::atoi(waitText)) * 60 : 0;
+    return reads >= 60 + wait && reads % 60 < 6 ? 1 : 0;  // a second on the page, then a tap each second
 }
 
 bool Netplay::WfcMenus() {
@@ -2106,6 +2119,266 @@ void GlobeRestore(CpuContext* ctx, uint32_t page) {
 }
 }  // namespace
 
+// ---- Players past 12 on the vote page ----
+//
+// Pages::Vote (page 0x92) has 12 rows (VoteControl, at +0x4C8, 376 bytes each): every 5 frames
+// FillVoteControl 0x80643F8C gives a player whose vote came in the next row (+0x1698: rows filled;
+// +0x1668 + player * 4: its row, -1 none), and FillVotesCounter 0x80644430 sets "voted / players"
+// (BMG 2009 with two numbers, on the control at +0x354). The stock vote only knows this game's view
+// of the room (12 players; netplay_lobby.cpp), so players past it voted for nothing (play-test
+// 09.12.2026: "1/12, then 12 voters" in a room of 24). Their votes now come with the lobby's Others
+// (NetplayLobby::SetVote, from each game's SELECTHandler +30), and:
+//  - The counter counts the whole room: the view's votes and players plus the others'.
+//  - The rows take turns as the VR page's do: every 3 s the rows of other games' players show the
+//    others who voted (their Mii and course: the row's course text, SetMessageAll 0x8063DDB4, and
+//    SetMiiPane on chara_icon / chara_icon_sha, without Fill's sound), then their own players again.
+//  - The host's roulette counts them: SELECTHandler::DecideTrack 0x80661CE8 draws the winner among
+//    the view's votes (Random::NextLimited 0x805555CC, returning to 0x80661DDC), then reads that
+//    voter's course. The draw now covers the others too, each with the same odds; when one of them
+//    wins, the draw names the view's first voter of another game, whose received vote (SELECTHandler
+//    +0x56 + aid * 0x38) becomes the winner's course first. So the decided course (+60) and winner
+//    (+62) go out in the first decided packet, as stock (a client keeps the first it gets, and sets
+//    the winner's vote to the course as well).
+//  - Once decided (SELECTHandler +61, the phase, is 2), the turns stop, and the roulette's winning
+//    row (the winner's, +62) shows the other player who voted that course when the row's own player
+//    voted another course (a random vote keeps its row: it came out as that course).
+// Others who vote after the host's view all voted miss that vote (the host decides then, as stock).
+namespace {
+constexpr uint32_t kVoteRows = 0x4C8, kVoteRowSize = 376;
+constexpr uint32_t kVoteRowOfPlayer = 0x1668;  // s32[12]
+constexpr uint32_t kVoteCounter = 0x354;
+constexpr uint32_t kVoteCounterMessage = 2009, kRandomCourseMessage = 4353;
+constexpr uint32_t kVotePaneCharaIcon = 0x80899236, kVotePaneCharaIconShadow = 0x80899241;
+constexpr uint32_t kStageMgrPlayerCount = 0x284;
+constexpr uint32_t kSelectPhase = 61, kSelectWinnerAid = 62;
+constexpr uint8_t kSelectPhaseDecided = 2;  // GetWinningCourse / GetWinningVoter answer from then on
+constexpr uint32_t kSelectReceived = 0x40, kSelectReceivedSize = 0x38, kSelectReceivedVote = 0x16;  // + aid * size
+constexpr uint32_t kVoteRknetSubs = 10524, kVoteRknetSubSize = 88, kVoteRknetSubAids = 72, kVoteRknetSubOwnAid = 89;
+constexpr int kVoteNoCourse = -2;
+
+uint32_t VoteRknetSub() {
+    const uint32_t controller = Memory::Read32(NetplayWfcImpl::kController);
+    if (!NetplayWfcImpl::GuestRam(controller)) return 0;
+    return controller + Memory::Read32(controller + kVoteRknetSubs) * kVoteRknetSubSize;
+}
+
+// Player p's course vote (SELECTHandler::GetCourseVote): -1 random, kVoteNoCourse none.
+int VotePlayerVote(uint32_t handler, uint32_t mgr, uint32_t p) {
+    const uint32_t sub = VoteRknetSub();
+    if (!sub || p >= 12) return kVoteNoCourse;
+    const uint32_t info = mgr + kStageMgrInfos + p * 0xC;
+    const uint8_t aid = Memory::Read8(info), slot = Memory::Read8(info + 1);
+    if (aid >= 12 || slot >= 2) return kVoteNoCourse;
+    const uint8_t vote = aid == Memory::Read8(sub + kVoteRknetSubOwnAid)
+                             ? Memory::Read8(handler + NetplayWfcImpl::kSelectOwnVote + slot * 8)
+                             : Memory::Read8(handler + kSelectReceived + aid * kSelectReceivedSize + kSelectReceivedVote + slot * 8);
+    return vote == NetplayWfcImpl::kSelectNoVote ? kVoteNoCourse : int(int8_t(vote));
+}
+
+uint32_t VoteCourseMessage(int course) {
+    if (course < 0) return kRandomCourseMessage;
+    return course >= 32 ? 9368 + uint32_t(course - 32) : 9300 + uint32_t(course);
+}
+
+struct VoteFlip {
+    uint32_t page = 0, frames = 0;
+    bool showingOthers = false, sawUndecided = false, decided = false, winnerShown = false;
+    uint32_t next = 0;
+    std::array<bool, 12> flipped{};
+    std::array<int, 12> rowPlayer{}, rowVote{};  // each filled row's player and vote, as filled
+    VoteFlip() { rowPlayer.fill(-1); rowVote.fill(kVoteNoCourse); }
+};
+VoteFlip g_voteFlip;
+
+void ShowVoteRow(CpuContext* ctx, uint32_t page, uint32_t row, uint32_t group, uint32_t k, int course) {
+    const uint32_t control = page + kVoteRows + row * kVoteRowSize;
+    const CpuContext saved = *ctx;
+    ctx->gpr[1] = saved.gpr[1] - 0x80;
+    ctx->gpr[3] = control; ctx->gpr[4] = VoteCourseMessage(course); ctx->gpr[5] = 0;
+    MKW_GUEST_FUNC(8063DDB4)(ctx);  // LayoutUIControl::SetMessageAll
+    *ctx = saved;
+    CallSetMiiPane(ctx, control, kVotePaneCharaIcon, group, k);
+    CallSetMiiPane(ctx, control, kVotePaneCharaIconShadow, group, k);
+}
+
+void SetVoteCounter(CpuContext* ctx, uint32_t page, uint32_t voted, uint32_t total) {
+    const CpuContext saved = *ctx;
+    const uint32_t info = (saved.gpr[1] - 0x200) & ~0xFu;
+    for (uint32_t i = 0; i < 0xC4; i += 4) Memory::Write32(info + i, 0);
+    Memory::Write32(info + 0, voted);
+    Memory::Write32(info + 4, total);
+    ctx->gpr[1] = info - 0x80;
+    ctx->gpr[3] = page + kVoteCounter; ctx->gpr[4] = kVoteCounterMessage; ctx->gpr[5] = info;
+    MKW_GUEST_FUNC(8063DDB4)(ctx);
+    *ctx = saved;
+}
+
+// The rows of other games' players back to them.
+void VoteRestore(CpuContext* ctx, uint32_t page, uint32_t mgr) {
+    VoteFlip& g = g_voteFlip;
+    for (uint32_t row = 0; row < 12; ++row) {
+        if (!g.flipped[row]) continue;
+        g.flipped[row] = false;
+        if (mgr && g.rowPlayer[row] >= 0)
+            ShowVoteRow(ctx, page, row, mgr + kStageMgrMiiGroup, uint32_t(g.rowPlayer[row]), g.rowVote[row]);
+    }
+    g.showingOthers = false;
+}
+}  // namespace
+
+// The host's draw of the vote's winner (DecideTrack's Random::NextLimited(voters)): see above.
+// (Called from netplay.cpp's Random::NextLimited wrapper, after the draw.)
+void NetplayVotePick(CpuContext* ctx, uint32_t voters) {
+    if (!Netplay::WfcMenus()) return;
+    const NetplayLobby::Group& group = NetplayLobby::Current();
+    if (!NetplayLobby::Active() || group.id == 0 || group.myAid != group.hostAid) return;
+    const auto& others = NetplayLobby::Others();
+    std::vector<uint32_t> voted;
+    for (uint32_t k = 0; k < others.size(); ++k)
+        if (others[k].voted) voted.push_back(k);
+    if (voted.empty()) return;
+    static std::mt19937 random{std::random_device{}()};
+    const uint32_t draw = uint32_t(random() % (voters + voted.size()));
+    if (draw < voters) {
+        RT_LOGF("netplay", "vote: %u vote(s) here and %u past 12; one here wins\n", voters, unsigned(voted.size()));
+        return;
+    }
+    const NetplayLobby::Other& winner = others[voted[draw - voters]];
+    // The view's voters in DecideTrack's order (aids 0-11 of the room; this game's local players at
+    // its aid), and the first of another game.
+    const uint32_t handler = Memory::Read32(NetplayWfcImpl::kSelectHandler), sub = VoteRknetSub();
+    if (!NetplayWfcImpl::GuestRam(handler) || !sub) return;
+    const uint32_t aids = Memory::Read32(sub + kVoteRknetSubAids);
+    const uint8_t ownAid = Memory::Read8(sub + kVoteRknetSubOwnAid);
+    uint32_t index = 0, carrier = 0xFF, carrierIndex = 0;
+    for (uint32_t aid = 0; aid < 12; ++aid) {
+        if (!(aids & (1u << aid))) continue;
+        if (aid == ownAid) {
+            for (uint32_t slot = 0; slot < 2; ++slot)
+                if (Memory::Read8(handler + NetplayWfcImpl::kSelectOwnVote + slot * 8) != NetplayWfcImpl::kSelectNoVote) ++index;
+            continue;
+        }
+        if (Memory::Read8(handler + kSelectReceived + aid * kSelectReceivedSize + kSelectReceivedVote) == NetplayWfcImpl::kSelectNoVote) continue;
+        if (carrier == 0xFF) carrier = aid, carrierIndex = index;
+        ++index;
+    }
+    if (carrier == 0xFF || index != voters) {
+        RT_LOGF("netplay", "vote: a player past 12 won, but the view's votes don't match (%u of %u, aid %u); a vote here wins\n",
+                index, voters, carrier);
+        return;
+    }
+    Memory::Write8(handler + kSelectReceived + carrier * kSelectReceivedSize + kSelectReceivedVote, uint8_t(winner.course));
+    ctx->gpr[3] = carrierIndex;
+    RT_LOGF("netplay", "vote: %u vote(s) here and %u past 12; player %u past 12 wins (course %d), on aid %u's row\n", voters,
+            unsigned(voted.size()), voted[draw - voters] + 1, int(winner.course), carrier);
+}
+
+// Pages::Vote::BeforeControlUpdate: the counter, the turns and the winning row (see above).
+void NetplayVotePageFrame(CpuContext* ctx, uint32_t page) {
+    VoteFlip& g = g_voteFlip;
+    if (g.page != page) g = VoteFlip{}, g.page = page;
+    const NetplayLobby::Group& group = NetplayLobby::Current();
+    if (!NetplayLobby::Active() || group.id == 0) return;
+    const uint32_t mgr = PageOf(CurrentSection(), kPageSelectStageMgr);
+    const uint32_t handler = Memory::Read32(NetplayWfcImpl::kSelectHandler);
+    if (!mgr || !NetplayWfcImpl::GuestRam(handler)) return;
+    const auto& others = NetplayLobby::Others();
+    const uint32_t players = std::min<uint32_t>(Memory::Read32(mgr + kStageMgrPlayerCount), 12);
+    const bool decided = Memory::Read8(handler + kSelectPhase) == kSelectPhaseDecided;
+    if (!decided) {
+        g.sawUndecided = true;
+        g.decided = false;
+        g.winnerShown = false;
+    }
+    // The rows filled so far, and what they show.
+    uint32_t votedHere = 0;
+    for (uint32_t p = 0; p < players; ++p) {
+        const int32_t row = int32_t(Memory::Read32(page + kVoteRowOfPlayer + p * 4));
+        if (row < 0 || row >= 12) continue;
+        ++votedHere;
+        if (g.rowPlayer[row] != int(p)) {
+            g.rowPlayer[row] = int(p);
+            g.rowVote[row] = VotePlayerVote(handler, mgr, p);
+            g.flipped[row] = false;
+        }
+    }
+    std::vector<uint32_t> voted;
+    for (uint32_t k = 0; k < others.size() && k < NetplayLobby::kMaxOthers; ++k)
+        if (others[k].voted) voted.push_back(k);
+    if (!others.empty()) {
+        const uint32_t all = votedHere + uint32_t(voted.size()), total = players + uint32_t(others.size());
+        SetVoteCounter(ctx, page, all, total);
+        static uint32_t lastCounter = 0, logged = 0;
+        if ((all << 16 | total) != lastCounter && logged < 30) {
+            lastCounter = all << 16 | total;
+            ++logged;
+            RT_LOGF("netplay", "vote page: %u/%u voted (%u/%u here, %u/%u past 12)\n", all, total, votedHere, players,
+                    unsigned(voted.size()), unsigned(others.size()));
+        }
+    }
+    if (decided && g.sawUndecided && !g.decided) {
+        g.decided = true;
+        VoteRestore(ctx, page, mgr);
+    }
+    if (decided && g.sawUndecided && !g.winnerShown) {
+        // The roulette: its rows back to their players (above), and the winning row, once the page has
+        // filled it (the host may decide before every row is in), to the other player who voted the
+        // decided course when its own player didn't.
+        const int course = int(int8_t(Memory::Read8(handler + NetplayWfcImpl::kSelectCourse)));
+        const uint8_t winnerAid = Memory::Read8(handler + kSelectWinnerAid);
+        int winnerRow = -1;
+        for (uint32_t p = 0; p < players; ++p) {
+            const uint32_t info = mgr + kStageMgrInfos + p * 0xC;
+            if (Memory::Read8(info) == winnerAid && Memory::Read8(info + 1) == 0)
+                winnerRow = int32_t(Memory::Read32(page + kVoteRowOfPlayer + p * 4));
+        }
+        if (winnerRow < 0 || winnerRow >= 12) return;  // not filled yet
+        g.winnerShown = true;
+        // A random vote (-1) came out as any course: its row stays its own player's.
+        if (g.rowVote[winnerRow] == course || g.rowVote[winnerRow] < 0 || voted.empty()) return;
+        int shown = -1;
+        for (const uint32_t k : voted)
+            if (shown < 0 && others[k].course == course) shown = int(k);
+        for (const uint32_t k : voted)
+            if (shown < 0 && others[k].course < 0) shown = int(k);  // a random vote came out as this course
+        const uint32_t othersGroup = OthersMiiGroup(ctx, g_vrOthers, mgr);
+        if (shown < 0 || !othersGroup) return;
+        ShowVoteRow(ctx, page, uint32_t(winnerRow), othersGroup, uint32_t(shown), others[shown].course);
+        RT_LOGF("netplay", "vote: the winning row %d shows player %d past 12 (course %d)\n", winnerRow, shown + 1, course);
+        return;
+    }
+    if (decided) return;
+    const uint32_t count = uint32_t(voted.size());
+    if (count == 0 && !g.showingOthers) return;
+    if (++g.frames < kOthersFlipFrames && count != 0) return;
+    g.frames = 0;
+    if (g.showingOthers || count == 0) {
+        VoteRestore(ctx, page, mgr);
+        return;
+    }
+    const uint32_t othersGroup = OthersMiiGroup(ctx, g_vrOthers, mgr);
+    if (!othersGroup) return;
+    const uint32_t sub = VoteRknetSub();
+    const uint8_t ownAid = sub ? Memory::Read8(sub + kVoteRknetSubOwnAid) : 0xFF;
+    if (g.next >= count) g.next = 0;
+    const uint32_t first = g.next;
+    uint32_t shown = 0;
+    for (uint32_t row = 0; row < 12 && g.next < count; ++row) {
+        const int p = g.rowPlayer[row];
+        if (p < 0 || Memory::Read8(mgr + kStageMgrInfos + uint32_t(p) * 0xC) == ownAid) continue;  // this game's own rows stay
+        const uint32_t k = voted[g.next];
+        ShowVoteRow(ctx, page, row, othersGroup, k, others[k].course);
+        g.flipped[row] = true;
+        ++g.next, ++shown;
+    }
+    if (g.next >= count) g.next = 0;
+    g.showingOthers = shown != 0;
+    static uint32_t logged = 0;
+    if (shown && logged++ < 6)
+        RT_LOGF("netplay", "vote page: %u row(s) show the votes of players past 12 (%u-%u of %u), then their own again\n", shown,
+                first + 1, first + shown, count);
+}
+
 void VrPageRow(uint32_t page, uint32_t index, uint32_t player, uint32_t team, uint32_t type, bool local) {
     if (index >= 12) return;
     if (g_vrFlip.page != page) g_vrFlip = VrFlip{page};
@@ -2215,6 +2488,14 @@ extern "C" void Netplay_SelectStageMgrOnInit_8064fcfc(CpuContext* ctx) {
     if (Netplay::WfcMenus()) MakeOthersGroup(ctx, g_vrOthers, page, "VR page");
 }
 REGISTER_NATIVE_WRAPPER_AS(0x8064FCFC, Netplay_SelectStageMgrOnInit_8064fcfc, "Netplay_SelectStageMgrOnInit_8064fcfc");
+
+// Pages::Vote::BeforeControlUpdate and the host's draw in DecideTrack: the vote page past 12.
+extern "C" void Netplay_VoteBeforeControlUpdate_806437e8(CpuContext* ctx) {
+    const uint32_t page = ctx->gpr[3];
+    MKW_GUEST_NEXT(806437E8)(ctx);
+    if (Netplay::WfcMenus()) NetplayVotePageFrame(ctx, page);
+}
+REGISTER_NATIVE_WRAPPER_AS(0x806437E8, Netplay_VoteBeforeControlUpdate_806437e8, "Netplay_VoteBeforeControlUpdate_806437e8");
 extern "C" void Netplay_GlobeOnInit_80608268(CpuContext* ctx) {
     const uint32_t page = ctx->gpr[3];
     MKW_GUEST_NEXT(80608268)(ctx);

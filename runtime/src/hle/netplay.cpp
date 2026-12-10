@@ -1891,6 +1891,7 @@ extern "C" void Netplay_RandomNext_80555578(CpuContext* ctx) {
 }
 REGISTER_NATIVE_WRAPPER_AS(0x80555578, Netplay_RandomNext_80555578, "Netplay_RandomNext_80555578");
 
+void NetplayVotePick(CpuContext* ctx, uint32_t voters);  // netplay_wfc.cpp
 extern "C" void Netplay_RandomNextLimited_805555cc(CpuContext* ctx) {
     const uint32_t self = ctx->gpr[3], limit = ctx->gpr[4], lr = uint32_t(ctx->lr);
     if (NetplayPresentationDraw(lr)) {
@@ -1898,6 +1899,8 @@ extern "C" void Netplay_RandomNextLimited_805555cc(CpuContext* ctx) {
         return;
     }
     MKW_GUEST_NEXT(805555CC)(ctx);
+    // SELECTHandler::DecideTrack's draw of the vote's winner: players past 12 (netplay_wfc.cpp).
+    if (lr == 0x80661DDCu) NetplayVotePick(ctx, limit);
     if (uint32_t frame = 0; NetplayRngLogFrame(frame)) {
         std::fprintf(stderr, "[rng] f%u limited %u this %08X lr %08X -> %u\n", frame, limit, self, lr, ctx->gpr[3]);
     }

@@ -1048,9 +1048,24 @@ Steps, each with a headless test and a play-test:
      Second play-test: an other's Mii covered the player's own bubble, even before anyone was found.
      The turns now skip this game's own bubbles (the first GlobeSearch +0x18C, its local players)
      and VR rows (FillVRControl's isLocal). Test others-ww-e: the host turns 11 bubbles and rows,
-     the joiner 1. Not yet past 12: the vote page (Pages::Vote, 12 VoteControls; its counter,
-     FillVotesCounter 0x80644430, BMG 2009, counts the 12 of the view, and the host's roulette
-     only has their votes).
+     the joiner 1.
+   - **The vote page past 12 (10.12.2026, `netplay_wfc.cpp`, `netplay_lobby.cpp`, `netplay.cpp`):**
+     play-test 09.12: "1/12, then 12 voters" in a room of 24; players past the host's view voted
+     for nothing. Each game now sends its course vote (SELECTHandler +30; 0x43 none, -1 random)
+     with its lobby ping (8-byte PingBody, at once when it changes; a lobby takes a 4-byte one's VR
+     as before), and the lobby passes it in the Others entries (their 2 spare bytes: an older
+     lobby sends no vote). On Pages::Vote (BeforeControlUpdate 0x806437E8 wrapped): the counter
+     counts the whole room (view + Others; BMG 2009 on +0x354); every 3 s the rows of other games'
+     players show the Others' votes (Mii and course, without Fill's sound), then their own again;
+     the host's draw in SELECTHandler::DecideTrack (Random::NextLimited returning to 0x80661DDC,
+     netplay.cpp's wrapper) covers the Others with the same odds, and an Other's win goes out as
+     the view's first voter of another game with the Other's course (its received vote set first),
+     so the first decided packet carries it, as stock. Once decided (phase +61 == 2) the winning
+     row shows the Other who voted that course (a random voter's row stays). Others who vote after
+     the host's view all voted miss that vote. The server needs rebuilding for the votes to pass.
+     Tests vote-ww-a..d (24 players, 12 past the host's view): "24/24 voted"; Others won 6 of 11
+     draws; the winning row shown on both games; the same course on both, races agree.
+     `MKW100_NETPLAY_WFC_TEST_HOST_VOTE_WAIT=N` (the host's test game votes N s later).
    - **The other humans' names on the results (09.12.2026, `netplay.cpp`, `netplay_wfc.cpp`,
      `custom_messages.cpp`):** every racer but a game's own is a CPU-type racer in Racedata (racer 0
      is the real local one), so CtrlRaceResult::FillName 0x807F52F4 showed the character's name for

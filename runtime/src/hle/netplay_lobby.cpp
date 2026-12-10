@@ -13,7 +13,8 @@
 //   Suspend client -> lobby  flags 1: the group takes no new members (its vote started), 0: again
 //   Ping    client -> lobby  every second while in a group (a member quiet for kGone is dropped);
 //                            version 5: PingBody (the game's VR) from the game thread, none from its
-//                            keepalive thread
+//                            keepalive thread; since 10.12.2026 also its course vote (8 bytes: a
+//                            lobby takes the VR of a 4-byte one, no vote)
 //   Refuse  lobby -> client  a friend room that can't be joined (since version 4; unused in version 3:
 //                            games of another build or pack get groups of their own)
 //   Presence client -> lobby PresenceBody: this game's profile id, its key, its status and its
@@ -23,8 +24,9 @@
 //   FriendMii lobby -> client FriendMiiBody: a friend's Mii, for each friend Presence's needMii asks
 //                            for whose game sent its own (what Nintendo's servers gave a new friend)
 //   Others  lobby -> client  OthersBody: the group's members past the receiver's view (up to
-//                            kMaxOthers), each one's VR and Mii, with every Group; for the friend
-//                            room's second row of Mii bubbles. A game of an older build ignores it
+//                            kMaxOthers), each one's VR, Mii and course vote, with every Group; for
+//                            the friend room's second row of Mii bubbles and the vote page. A game of
+//                            an older build ignores it
 
 #include "netplay_lobby.h"
 
@@ -97,7 +99,12 @@ static_assert(sizeof(SearchBody) == 48);
 
 struct PingBody {
     uint32_t vr = 0;  // the player's VR now (it changes after each Worldwide race)
+    uint8_t voted = 0;  // its course vote on the room's vote page (NetplayLobby::SetVote)
+    int8_t course = -1;
+    uint8_t pad[2] = {};
 };
+static_assert(sizeof(PingBody) == 8);
+constexpr size_t kPingVrBytes = 4;  // an older game's ping: the VR only
 
 struct GroupBody {
     uint32_t id = 0;
@@ -156,7 +163,8 @@ struct OtherEntry {
     uint32_t vr = 0;
     uint8_t hasMii = 0;      // 0: no Mii came from its game (the receiver shows a default one)
     uint8_t defaultMii = 0;  // hasMii 0: which of the game's default Miis (a puppet's: one for each)
-    uint8_t pad[2] = {};
+    uint8_t voted = 0;       // its course vote (an older lobby sends 0: none)
+    int8_t course = 0;
     uint8_t mii[NetplayLobby::kMiiBytes] = {};  // RFL::StoreData
 };
 static_assert(sizeof(OtherEntry) == 84);
@@ -225,6 +233,8 @@ struct Member {
     bool puppet = false;           // a visible fake (see above): no game, no address
     uint8_t owner = 0xFF;          // a puppet's tool member
     uint32_t vr = 0;  // the Search's, then each Ping's
+    bool voted = false;  // its course vote (each Ping's)
+    int8_t course = -1;
     bool hasMii = false;  // mii came with its game's Presence
     std::array<uint8_t, NetplayLobby::kMiiBytes> mii{};
     std::string name;
@@ -351,10 +361,21 @@ private:
             return;
         }
         case LobbyKind::Ping:
-            if (known && bodySize >= int(sizeof(PingBody))) {
+            if (known && bodySize >= int(kPingVrBytes)) {
                 PingBody ping;
-                std::memcpy(&ping, body, sizeof(ping));
-                group->members[member]->vr = ping.vr;
+                std::memcpy(&ping, body, std::min<size_t>(sizeof(ping), size_t(bodySize)));
+                Member& m = *group->members[member];
+                m.vr = ping.vr;
+                if (bodySize >= int(sizeof(PingBody))) {
+                    const bool voted = ping.voted != 0;
+                    const int8_t course = voted ? ping.course : -1;
+                    // A vote changed: the others hear it now (their vote pages count it, see Others).
+                    if (voted != m.voted || course != m.course) {
+                        m.voted = voted;
+                        m.course = course;
+                        SendGroup(*group);
+                    }
+                }
             }
             return;
         case LobbyKind::Packet:
@@ -756,6 +777,8 @@ private:
             entry.defaultMii = uint8_t(j % NetplayLobby::kDefaultMiis);
             if (!source) continue;
             entry.vr = source->vr;
+            entry.voted = source->voted ? 1 : 0;
+            entry.course = source->course;
             // A puppet shows a default Mii of its own (with the template's they all looked the same).
             entry.hasMii = source->hasMii && !puppet ? 1 : 0;
             if (entry.hasMii) std::memcpy(entry.mii, source->mii.data(), sizeof(entry.mii));
@@ -837,6 +860,8 @@ struct ClientState {
     NetplayLobby::Group group;
     std::vector<NetplayLobby::Other> others;  // the lobby's newest Others
     Clock::time_point lastSent{};
+    bool voted = false;  // SetVote: this game's course vote, with each ping
+    int8_t course = -1;
 };
 ClientState g_client;
 
@@ -977,6 +1002,8 @@ void Poll(std::vector<Packet>& received) {
         g_lastPing.store(now.time_since_epoch().count());
         PingBody ping;
         ping.vr = g_client.search.vr;
+        ping.voted = g_client.voted ? 1 : 0;
+        ping.course = g_client.course;
         SendToLobby(inGroup ? Datagram(LobbyKind::Ping, kNoAid, 0, &ping)
                             : Datagram(LobbyKind::Search, kNoAid, 0, &g_client.search));
         // The host's Suspend again: a lost one would leave the room open or closed for good.
@@ -1040,6 +1067,8 @@ void Poll(std::vector<Packet>& received) {
                 g_client.others[i].vr = body.entries[i].vr;
                 g_client.others[i].hasMii = body.entries[i].hasMii != 0;
                 g_client.others[i].defaultMii = uint8_t(body.entries[i].defaultMii % kDefaultMiis);
+                g_client.others[i].voted = body.entries[i].voted != 0;
+                g_client.others[i].course = body.entries[i].course;
                 std::memcpy(g_client.others[i].mii.data(), body.entries[i].mii, kMiiBytes);
             }
         } else if (header.kind == LobbyKind::Packet && header.aid < kMaxAids) {
@@ -1116,6 +1145,14 @@ bool FriendsAnswer(std::vector<FriendPresence>& friends, bool& taken,
 
 void SetVr(uint32_t vr) {
     g_client.search.vr = vr;  // Search keeps it
+}
+
+void SetVote(bool voted, int8_t course) {
+    if (!voted) course = -1;
+    if (voted == g_client.voted && course == g_client.course) return;
+    g_client.voted = voted;
+    g_client.course = course;
+    g_client.lastSent = {};  // the next Poll pings at once
 }
 
 bool Active() { return g_client.active; }
