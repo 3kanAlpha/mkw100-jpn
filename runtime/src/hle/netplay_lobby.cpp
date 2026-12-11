@@ -235,6 +235,7 @@ struct Member {
     uint32_t vr = 0;  // the Search's, then each Ping's
     bool voted = false;  // its course vote (each Ping's)
     int8_t course = -1;
+    Clock::time_point votedAt{};
     bool hasMii = false;  // mii came with its game's Presence
     std::array<uint8_t, NetplayLobby::kMiiBytes> mii{};
     std::string name;
@@ -373,6 +374,7 @@ private:
                     if (voted != m.voted || course != m.course) {
                         m.voted = voted;
                         m.course = course;
+                        m.votedAt = Clock::now();
                         SendGroup(*group);
                     }
                 }
@@ -779,6 +781,18 @@ private:
             entry.vr = source->vr;
             entry.voted = source->voted ? 1 : 0;
             entry.course = source->course;
+            if (puppet && entry.voted) {
+                // A puppet votes a course of its own (the template's random vote made every row the
+                // same, play-test 10.12.2026): a course, or an arena in a battle's vote.
+                entry.course = int8_t(source->course >= 32 ? 32 + j % 10 : (j * 5) % 32);
+                // MKW100_NETPLAY_LOBBY_TEST_PUPPET_VOTE_DELAY=N (tests): the puppets vote N seconds
+                // after the template (the host's hold for the votes past 12).
+                static const int delay = [] {
+                    const char* text = std::getenv("MKW100_NETPLAY_LOBBY_TEST_PUPPET_VOTE_DELAY");
+                    return text ? std::atoi(text) : 0;
+                }();
+                if (delay > 0 && Clock::now() - source->votedAt < std::chrono::seconds(delay)) entry.voted = 0;
+            }
             // A puppet shows a default Mii of its own (with the template's they all looked the same).
             entry.hasMii = source->hasMii && !puppet ? 1 : 0;
             if (entry.hasMii) std::memcpy(entry.mii, source->mii.data(), sizeof(entry.mii));

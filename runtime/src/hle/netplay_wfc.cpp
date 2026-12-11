@@ -2141,8 +2141,14 @@ void GlobeRestore(CpuContext* ctx, uint32_t page) {
 //    the winner's vote to the course as well).
 //  - Once decided (SELECTHandler +61, the phase, is 2), the turns stop, and the roulette's winning
 //    row (the winner's, +62) shows the other player who voted that course when the row's own player
-//    voted another course (a random vote keeps its row: it came out as that course).
-// Others who vote after the host's view all voted miss that vote (the host decides then, as stock).
+//    didn't (a random row with no such other stays its own: it came out as that course).
+//  - No vote past 12 is lost: the stock host decides as soon as its view has voted
+//    (SELECTHandler::PrepareAndExportPacket 0x80661288: the voted aids, +0x3F0, with its own vote,
+//    +30, cover the room's aids, and +60 is still -1). While some of the others haven't voted, the
+//    host's MenuScene::OnCalc 0x805552C8 (which runs SELECTHandler::Update) sees its own vote as not
+//    given yet, so the check waits; up to 20 s after the view was done (an other's own vote page
+//    votes random when its time runs out, so they come in; one that never does is not waited for).
+//    Its vote is back after OnCalc (its own page, and the next packet, see it).
 namespace {
 constexpr uint32_t kVoteRows = 0x4C8, kVoteRowSize = 376;
 constexpr uint32_t kVoteRowOfPlayer = 0x1668;  // s32[12]
@@ -2273,6 +2279,66 @@ void NetplayVotePick(CpuContext* ctx, uint32_t voters) {
             unsigned(voted.size()), voted[draw - voters] + 1, int(winner.course), carrier);
 }
 
+// The host's hold for the votes past 12 (see above), around MenuScene::OnCalc.
+namespace {
+constexpr uint32_t kSelectVotedAids = 0x3F0;
+constexpr uint8_t kSelectPhaseVoting = 1;
+constexpr auto kVoteHoldMost = std::chrono::seconds(20);
+struct VoteHold {
+    bool masked = false;
+    uint8_t own = 0;
+    uint32_t handler = 0;
+    std::chrono::steady_clock::time_point since{};
+    bool gaveUp = false;
+};
+VoteHold g_voteHold;
+}  // namespace
+
+void NetplayVoteHoldBefore() {
+    VoteHold& h = g_voteHold;
+    h.masked = false;
+    const NetplayLobby::Group& group = NetplayLobby::Current();
+    if (!NetplayLobby::Active() || group.id == 0 || group.myAid != group.hostAid) return;
+    const uint32_t handler = Memory::Read32(NetplayWfcImpl::kSelectHandler), sub = VoteRknetSub();
+    if (!NetplayWfcImpl::GuestRam(handler) || !sub) return;
+    const uint8_t own = Memory::Read8(handler + NetplayWfcImpl::kSelectOwnVote);
+    const bool voting = Memory::Read8(handler + kSelectPhase) == kSelectPhaseVoting &&
+                        int8_t(Memory::Read8(handler + NetplayWfcImpl::kSelectCourse)) == -1 && own != NetplayWfcImpl::kSelectNoVote;
+    const uint32_t aids = Memory::Read32(sub + kVoteRknetSubAids);
+    const uint32_t votedAids = Memory::Read32(handler + kSelectVotedAids) | 1u << Memory::Read8(sub + kVoteRknetSubOwnAid);
+    if (!voting || (votedAids & aids) != aids) {  // not deciding this frame anyway
+        h.since = {};
+        h.gaveUp = false;
+        return;
+    }
+    const auto& others = NetplayLobby::Others();
+    uint32_t waiting = 0;
+    for (const NetplayLobby::Other& other : others) waiting += other.voted ? 0 : 1;
+    if (waiting == 0 || h.gaveUp) return;
+    const auto now = std::chrono::steady_clock::now();
+    if (h.since == std::chrono::steady_clock::time_point{}) {
+        h.since = now;
+        RT_LOGF("netplay", "vote: every vote here is in; waiting for %u vote(s) past 12\n", waiting);
+    }
+    if (now - h.since >= kVoteHoldMost) {
+        h.gaveUp = true;
+        RT_LOGF("netplay", "vote: %u vote(s) past 12 still missing after 20 s; deciding without them\n", waiting);
+        return;
+    }
+    h.masked = true;
+    h.own = own;
+    h.handler = handler;
+    Memory::Write8(handler + NetplayWfcImpl::kSelectOwnVote, NetplayWfcImpl::kSelectNoVote);
+}
+
+void NetplayVoteHoldAfter() {
+    VoteHold& h = g_voteHold;
+    if (!h.masked) return;
+    h.masked = false;
+    if (Memory::Read8(h.handler + NetplayWfcImpl::kSelectOwnVote) == NetplayWfcImpl::kSelectNoVote)
+        Memory::Write8(h.handler + NetplayWfcImpl::kSelectOwnVote, h.own);
+}
+
 // Pages::Vote::BeforeControlUpdate: the counter, the turns and the winning row (see above).
 void NetplayVotePageFrame(CpuContext* ctx, uint32_t page) {
     VoteFlip& g = g_voteFlip;
@@ -2334,13 +2400,14 @@ void NetplayVotePageFrame(CpuContext* ctx, uint32_t page) {
         }
         if (winnerRow < 0 || winnerRow >= 12) return;  // not filled yet
         g.winnerShown = true;
-        // A random vote (-1) came out as any course: its row stays its own player's.
-        if (g.rowVote[winnerRow] == course || g.rowVote[winnerRow] < 0 || voted.empty()) return;
+        if (g.rowVote[winnerRow] == course || voted.empty()) return;
+        // The other player who voted this course; else, when the row's own vote was a course, one who
+        // voted random (it came out as this course). A random row with no such other stays its own.
         int shown = -1;
         for (const uint32_t k : voted)
             if (shown < 0 && others[k].course == course) shown = int(k);
         for (const uint32_t k : voted)
-            if (shown < 0 && others[k].course < 0) shown = int(k);  // a random vote came out as this course
+            if (shown < 0 && g.rowVote[winnerRow] >= 0 && others[k].course < 0) shown = int(k);
         const uint32_t othersGroup = OthersMiiGroup(ctx, g_vrOthers, mgr);
         if (shown < 0 || !othersGroup) return;
         ShowVoteRow(ctx, page, uint32_t(winnerRow), othersGroup, uint32_t(shown), others[shown].course);
@@ -2496,6 +2563,13 @@ extern "C" void Netplay_VoteBeforeControlUpdate_806437e8(CpuContext* ctx) {
     if (Netplay::WfcMenus()) NetplayVotePageFrame(ctx, page);
 }
 REGISTER_NATIVE_WRAPPER_AS(0x806437E8, Netplay_VoteBeforeControlUpdate_806437e8, "Netplay_VoteBeforeControlUpdate_806437e8");
+extern "C" void Netplay_MenuSceneOnCalc_805552c8(CpuContext* ctx) {
+    const bool wfc = Netplay::WfcMenus();
+    if (wfc) NetplayVoteHoldBefore();
+    MKW_GUEST_NEXT(805552C8)(ctx);
+    if (wfc) NetplayVoteHoldAfter();
+}
+REGISTER_NATIVE_WRAPPER_AS(0x805552C8, Netplay_MenuSceneOnCalc_805552c8, "Netplay_MenuSceneOnCalc_805552c8");
 extern "C" void Netplay_GlobeOnInit_80608268(CpuContext* ctx) {
     const uint32_t page = ctx->gpr[3];
     MKW_GUEST_NEXT(80608268)(ctx);

@@ -1061,8 +1061,16 @@ Steps, each with a headless test and a play-test:
      netplay.cpp's wrapper) covers the Others with the same odds, and an Other's win goes out as
      the view's first voter of another game with the Other's course (its received vote set first),
      so the first decided packet carries it, as stock. Once decided (phase +61 == 2) the winning
-     row shows the Other who voted that course (a random voter's row stays). Others who vote after
-     the host's view all voted miss that vote. The server needs rebuilding for the votes to pass.
+     row shows the Other who voted that course (else a random voter's row stays). The server needs
+     rebuilding for the votes to pass.
+     Play-test 10.12 ("can't see all the votes, they all vote random; votes past 12 shouldn't get
+     discarded"): the host now holds its decision while Others haven't voted (its MenuScene::OnCalc
+     0x805552C8 sees its own vote, +30, as not given, so PrepareAndExportPacket's "every aid voted"
+     check waits; up to 20 s; an Other's own page votes random when its time runs out). Puppets
+     past a view vote courses of their own (j * 5 % 32, or arena 32 + j % 10) instead of the
+     template's random; `MKW100_NETPLAY_LOBBY_TEST_PUPPET_VOTE_DELAY=N` (lobby's game) makes them
+     vote N s late. Tests vote-ww-e/f: the host waits at 12/24 until 24/24, an Other's win shows on
+     both games' winning row, the same courses, races agree.
      Tests vote-ww-a..d (24 players, 12 past the host's view): "24/24 voted"; Others won 6 of 11
      draws; the winning row shown on both games; the same course on both, races agree.
      `MKW100_NETPLAY_WFC_TEST_HOST_VOTE_WAIT=N` (the host's test game votes N s later).
