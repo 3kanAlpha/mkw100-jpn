@@ -63,6 +63,7 @@ constexpr uint32_t kWfcMainWorldwide = 0x230;      // WFCMainMenu: PushButton wo
 constexpr uint32_t kPageWfcModeSelect = 0x8C;      // PAGE_WFC_MODE_SELECT (VS / Battle)
 constexpr uint32_t kWfcModeVs = 0x208;             // WFCModeSelect: PushButton vsButton
 constexpr uint32_t kWfcMainFriends = 0x6D8;        // WFCMainMenu: FriendStatusButton friendsButton
+constexpr uint32_t kPageMessage = 0x4D;            // a message box (A goes back)
 constexpr uint32_t kPageWfcFriends = 0x8D;         // PAGE_WFC_FRIENDS_MENU (Roster / Register / Create Room)
 constexpr uint32_t kWfcFriendsRoster = 0x230, kWfcFriendsCreateRoom = 0x6E0;
 constexpr uint32_t kPageFriendList = 0x96, kFriendListFirstButton = 0x268;  // FriendList: FriendButton[5]
@@ -247,6 +248,14 @@ void TestPressFriends(CpuContext* ctx, uint32_t page, uint32_t id, bool host) {
     static bool pressedMain = false, pressedFriends = false, pressedFriend = false, pressedJoin = false;
     static bool pressedStart = false;
     if (host && id != kPageFriendRoom) pressedStart = false;  // the room page again (a GP is over): Start again
+    // A joiner back on the friend pages out of any room (its Join was refused, the room having closed
+    // just then, or the host closed it later; play-test 15.12.2026: the bot gave up after one try)
+    // walks to the friend's room again.
+    const bool inRoom = NetplayLobby::Active() && NetplayLobby::Current().id != 0;
+    if (!host && pressedJoin && !inRoom && (id == kPageWfcMain || id == kPageWfcFriends || id == kPageFriendList)) {
+        pressedMain = pressedFriends = pressedFriend = pressedJoin = false;
+        RT_LOGF("netplay", "wfc test: out of the friend's room; joining it again\n");
+    }
     const CpuContext saved = *ctx;
     ctx->gpr[3] = page;
     ctx->gpr[5] = 0;
@@ -1548,7 +1557,11 @@ int Netplay::WfcTestPad() {
     const uint32_t page = TopPage();
     const uint32_t id = page ? Memory::Read32(page + kPageId) : 0;
     static uint32_t reads = 0;
-    if (id < 0x6B || id > 0x6F) {
+    // The course pages (the vote), and the friend tests' message page (0x4D: a friend room that
+    // couldn't be joined) to go back to the friend pages.
+    static const char* friendsTest = std::getenv("MKW100_NETPLAY_WFC_TEST_FRIENDS");
+    const bool message = id == kPageMessage && friendsTest && friendsTest[0];
+    if ((id < 0x6B || id > 0x6F) && !message) {
         reads = 0;
         return 0;
     }
