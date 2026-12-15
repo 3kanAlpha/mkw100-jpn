@@ -1109,8 +1109,12 @@ Steps, each with a headless test and a play-test:
        the template sends it (the earliest game that isn't the host: the bot, which doesn't see the
        puppets). The RACE packet names no sender and the vote packet's player-to-aid map is the
        host's, so each puppet is one more player with the bot's Mii, racer and vote. Puppets count
-       in no total; the hub's fake players still count and race. Needs the window to host (not
-       friend-host). puppet-a (f3, 11 hub fakes with `--show`): the host's room page counts 12
+       in no total; the hub's fake players still count and race. With friend-host (15.12.2026, to
+       see a joiner's friend room past 12): a second headless bot ("bot2") joins the bot's room
+       before the window and is the template; -FakePlayers at most 21, and the bot starts at all 24
+       unless -StartPlayers says otherwise. Test fhost-show-a (f3 -Third: host g0, g1 the template,
+       g2 in the window's place, 21 fakes): g2's room page counts 12 and its second row 12 bubbles,
+       a puppet's vote past 12 wins on its vote page, 2 races with 24 humans. puppet-a (f3, 11 hub fakes with `--show`): the host's room page counts 12
        players, the VR page 12 rows, "Players: 13" in the help bar, the race 13 humans, checks agree;
        puppet-off (the same without `--show`): the page counts 2 as before. Server smoke test passes.
      - The Worldwide VS / Battle page (0x8C) showed the licence's u16 VR on its VS button (message

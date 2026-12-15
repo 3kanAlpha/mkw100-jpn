@@ -19,6 +19,7 @@
 #   .\scripts\mkw100\play-netplay-menu.ps1 -Windows 1 -Bot worldwide -Lobby 127.0.0.1:7200
 #   .\scripts\mkw100\play-netplay-menu.ps1 -Windows 1 -Bot friend-join
 #   .\scripts\mkw100\play-netplay-menu.ps1 -Windows 1 -Bot friend-host [-StartPlayers N] [-Mode 0-3]
+#   .\scripts\mkw100\play-netplay-menu.ps1 -Windows 1 -Bot friend-host -FakePlayers 21 -ShowFakes
 #
 # -Bot friend-join / friend-host (set -OnlinePages): a friend for the friend pages. Your window and the
 #               bot keep their saves between runs (build-logs/netplay/friend-saves), so friend codes
@@ -41,15 +42,18 @@
 # -FakePlayers N (with a worldwide bot): once a window searches, netplay_hub.py adds N fake players
 #               to the room. They count for the room's start and race as humans (driven by the hub),
 #               but the pages show no one past the room's view of 12 players. With -Bot friend-join:
-#               they join your friend room once you open it.
+#               they join your friend room once you open it. With -Bot friend-host: they join the
+#               bot's room, and a second bot ("bot2", headless) joins it before you (with -ShowFakes
+#               the fakes copy its packets, so you, joining after it, see them); the bot starts once
+#               everyone is in (-StartPlayers, default the fakes + you + the two bots, at most 24).
 # -ShowFakes (with -FakePlayers): the fake players also show in your menus (the globe, the vote,
 #               the friend room page), as many as fit the 12-player view, each a copy of the bot;
 #               in a friend room up to 12 more fill the bubbles' second row (-FakePlayers 22),
 #               on the Worldwide globe and the VR page they take turns with the first 12 every 3 s
 #               (the ones past 12 each show one of the game's default Miis)
 #               (its Mii, racer and vote): a full room's look on one PC. The lobby makes them from
-#               the bot's room packets (netplay_lobby.cpp, puppets), so your game must host: not
-#               with friend-host.
+#               the room packets of the first game that isn't the host (netplay_lobby.cpp,
+#               puppets): your game, or with friend-host the second bot.
 # -Lobby HOST:PORT (sets -OnlinePages): every game uses that online server instead of a bot's own
 #               lobby, e.g. 127.0.0.1:7200 while Host-OnlineServer.cmd runs on this PC.
 #
@@ -83,8 +87,14 @@ $repo = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
 $root = Split-Path $repo -Parent
 $worldwide = $Bot -like 'worldwide*'
 $friendBot = $Bot -like 'friend-*'
-if ($FakePlayers -gt 0 -and !$worldwide -and $Bot -ne 'friend-join') { throw '-FakePlayers needs -Bot worldwide, worldwide-late or friend-join' }
-if ($ShowFakes -and ($FakePlayers -eq 0 -or $Bot -eq 'friend-host')) { throw '-ShowFakes needs -FakePlayers and a room your game hosts (not friend-host)' }
+if ($FakePlayers -gt 0 -and !$worldwide -and !$friendBot) { throw '-FakePlayers needs -Bot worldwide, worldwide-late, friend-join or friend-host' }
+if ($ShowFakes -and $FakePlayers -eq 0) { throw '-ShowFakes needs -FakePlayers' }
+# friend-host with fake players: a second bot joins the room too (the puppets' template, see above).
+$secondBot = $Bot -eq 'friend-host' -and $FakePlayers -gt 0
+if ($secondBot) {
+    if ($FakePlayers -gt 21) { throw '-FakePlayers: at most 21 with -Bot friend-host (the room holds 24: you, two bots and the fakes)' }
+    if (!$PSBoundParameters.ContainsKey('StartPlayers')) { $StartPlayers = [Math]::Min(24, $FakePlayers + 3) }
+}
 $hubShow = if ($ShowFakes) { @('--show') } else { @() }
 if ($Lobby -and $Lobby -notmatch ':\d+$') { $Lobby += ':7200' }
 if (!$Exe) { $Exe = Join-Path $repo 'native-build-win/WiiCompiled.exe' }
@@ -336,7 +346,7 @@ if ($friendBot -and $windowProcs.Count -gt 0) {
                     $stream = [IO.File]::Open($botLog, 'Open', 'Read', 'ReadWrite')
                     try { $text = ([IO.StreamReader]::new($stream)).ReadToEnd() } finally { $stream.Dispose() }
                     $m = [regex]::Match($text, $profilePattern)
-                    if ($m.Success) { $botCode = $m.Groups[2].Value }
+                    if ($m.Success) { $botCode = $m.Groups[2].Value; $botProfile = $m.Groups[1].Value }
                     elseif ($text -match 'crash artifacts written|Structured exception|OS::Panic') { $crashed = $true }
                 } catch {}
                 if ($botProcess.HasExited -and !$botCode) { $crashed = $true }
@@ -350,14 +360,17 @@ if ($friendBot -and $windowProcs.Count -gt 0) {
         if ($botCode) {
             Write-Host "The bot's friend code: $botCode" -ForegroundColor Green
             Write-Host '  Add it once: Friends > Register Friend Code (it stays in your kept save).'
-            if ($Bot -eq 'friend-host') {
+            if ($Bot -eq 'friend-host' -and !$secondBot) {
                 Write-Host '  The bot opens a room: Friends > your friend list > the bot > Join.' -ForegroundColor Green
+            } elseif ($Bot -eq 'friend-host') {
+                Write-Host '  The bot opens a room. Wait: a second bot and the fake players join it first.' -ForegroundColor Yellow
             } else {
                 Write-Host '  Then Friends > Create Room: the bot joins it. Start from the room page.' -ForegroundColor Green
             }
             [Console]::Beep(880, 300)
-            if ($FakePlayers -gt 0 -and $Bot -eq 'friend-join' -and !$Lobby) {
-                # The fake players join the room your game opens (the bot's lobby names it).
+            if ($FakePlayers -gt 0 -and !$Lobby) {
+                # The fake players join the room your game opens, or the bot's (the bot's lobby names
+                # it: the room's first member).
                 $roomId = $null
                 $deadline = (Get-Date).AddSeconds(900)
                 while (!$roomId -and (Get-Date) -lt $deadline -and @($windowProcs | Where-Object { !$_.HasExited }).Count -gt 0) {
@@ -369,14 +382,38 @@ if ($friendBot -and $windowProcs.Count -gt 0) {
                         if ($m.Success) { $roomId = $m.Groups[1].Value }
                     } catch {}
                 }
+                if ($roomId -and $secondBot) {
+                    # The second bot joins the room before you: the first game past the host, whose
+                    # packets the fake players' puppets copy.
+                    $environment2 = @{ MKW100_NETPLAY_WFC_TEST = '1'; MKW100_NETPLAY_WFC_TEST_FRIEND = $botProfile;
+                        MKW100_NETPLAY_WFC_TEST_FRIENDS = 'join' }
+                    Start-Bot 'bot2' @('--headless', '--boot-menu', '--race-auto', '--netplay-name=bot2') $environment2 (Join-Path $friendSaves 'bot2')
+                    $joined = $false
+                    for ($i = 0; $i -lt 300 -and !$joined -and !$script:helpers[-1].HasExited; ++$i) {
+                        Start-Sleep -Seconds 1
+                        try {
+                            $stream = [IO.File]::Open($botLog, 'Open', 'Read', 'ReadWrite')
+                            try { $text = ([IO.StreamReader]::new($stream)).ReadToEnd() } finally { $stream.Dispose() }
+                            $joined = $text -match "joins group $roomId \(friend room\) as member 1"
+                        } catch {}
+                    }
+                    if ($joined) { Write-Host 'The second bot is in the room.' }
+                    else { Write-Host 'The second bot did not join (see bot2\stderr.txt); the fakes still join.' -ForegroundColor Red }
+                }
                 if ($roomId) {
                     $script:helpers += Start-Process python -WorkingDirectory $repo -WindowStyle Hidden -PassThru `
                         -ArgumentList (@('-I', 'scripts/mkw100/netplay_hub.py', '--lobby', '127.0.0.1:7200', '--friend-room', $roomId,
                             '--players', "$FakePlayers", '--idle-exit', '120') + $hubShow) `
                         -RedirectStandardOutput (Join-Path $out 'hub.stdout.txt') -RedirectStandardError (Join-Path $out 'hub.stderr.txt')
-                    Write-Host "$FakePlayers fake players join your friend room (hub.stdout.txt)."
+                    if ($secondBot) {
+                        Write-Host "$FakePlayers fake players join the bot's room (hub.stdout.txt)."
+                        Write-Host "  Now join it: Friends > your friend list > the bot > Join. It starts at $StartPlayers players." -ForegroundColor Green
+                        [Console]::Beep(880, 300)
+                    } else {
+                        Write-Host "$FakePlayers fake players join your friend room (hub.stdout.txt)."
+                    }
                 } else {
-                    Write-Host 'Your game opened no friend room; no fake players.' -ForegroundColor Red
+                    Write-Host 'No friend room was opened; no fake players.' -ForegroundColor Red
                 }
             } elseif ($FakePlayers -gt 0 -and $Lobby) {
                 Write-Host 'Fake players in a friend room need the bot''s lobby (no -Lobby).' -ForegroundColor Red
