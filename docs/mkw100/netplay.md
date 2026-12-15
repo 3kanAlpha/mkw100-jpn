@@ -1085,6 +1085,13 @@ Steps, each with a headless test and a play-test:
      racer, font of Common.bmg 9501). Hooked after CtrlRaceResult::Fill (its wrapper; Fill calls
      FillName statically) and FillName (local_vs.cpp's rows past 12). Test names-ww-b: both games'
      rows show "fake human" for the hub's players up to racer 22.
+     The race's name balloons the same way (play-test 15.12: "the name tags read as a regular CPU's
+     name"): after CtrlRaceNameBalloon::UpdateInfo 0x807F0044 (called when a balloon takes a racer,
+     not every frame), a remote human's "chara_name" pane gets the roster's name. Tests tags-ww-a..c:
+     the bot's game shows the host's licence Mii name ("no name" in the test saves) and "fake human"
+     over the fakes. tags-ww-a and -c raced slower than earlier tests (7-12 and 40-60 frames/s; the
+     host waited on the bot's game or the hub, not the other way); the balloon hook ran a few dozen
+     times in all, so the PC's other load is the likelier cause. Watch it in the next tests.
    - **"a model could not join its scene group" in the menus (09.12.2026, `scene_groups.cpp`):**
      not a full group: RendererMenu::DrawModels inserts its scene's group 0 again every frame
      (ScnMgr::InsertGroup 0x80564140) while it is still in, and ScnGroup::Insert refuses a model

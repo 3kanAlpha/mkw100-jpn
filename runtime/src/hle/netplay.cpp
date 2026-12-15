@@ -2181,11 +2181,17 @@ void NetplayViewLog(const char* what, uint32_t* count, const NetplayOwnTypeSwap&
 }
 
 // CtrlRaceNameBalloon::UpdateInfo: called directly by its OnUpdate.
+void NetplayRacerNameOnPane(CpuContext* ctx, uint32_t control, uint32_t pane, uint32_t racer, const char* what);
 extern "C" void Netplay_NameBalloonInfo_807f0044(CpuContext* ctx) {
-    NetplayOwnTypeSwap swap;
-    static uint32_t viewLogCount = 0;
-    NetplayViewLog("balloon", &viewLogCount, swap, 0);
-    MKW_GUEST_NEXT(807F0044)(ctx);
+    const uint32_t balloon = ctx->gpr[3], racer = ctx->gpr[4] & 0xFF;
+    {
+        NetplayOwnTypeSwap swap;
+        static uint32_t viewLogCount = 0;
+        NetplayViewLog("balloon", &viewLogCount, swap, 0);
+        MKW_GUEST_NEXT(807F0044)(ctx);
+    }
+    constexpr uint32_t kCharaNamePane = 0x808A9F56;  // "chara_name"
+    NetplayRacerNameOnPane(ctx, balloon, kCharaNamePane, racer, "name balloon");
 }
 REGISTER_NATIVE_WRAPPER_AS(0x807F0044, Netplay_NameBalloonInfo_807f0044, "Netplay_NameBalloonInfo_807f0044");
 
@@ -2372,25 +2378,31 @@ REGISTER_NATIVE_WRAPPER_AS(0x806B37CC, Netplay_EffectsGessoVisibility_806b37cc, 
 // (racers 0..humans-1 are the room's slots, as the host's Start numbered them) gets the name the
 // room's roster has for that slot (its game's licence Mii name, netplay_wfc.cpp), on the row's
 // "player_name" pane. This game's own row keeps the game's (its licence Mii).
+// The same for the race's name balloons over the karts (CtrlRaceNameBalloon::UpdateInfo, its
+// "chara_name" pane; play-test 15.12.2026: "the name tags read as a regular CPU's name").
+void NetplayRacerNameOnPane(CpuContext* ctx, uint32_t control, uint32_t pane, uint32_t racer, const char* what);
 void NetplayResultName(CpuContext* ctx, uint32_t control, uint32_t racer) {
+    constexpr uint32_t kNamePane = 0x808AA39F;  // "player_name" (local_vs.cpp's results rows)
+    NetplayRacerNameOnPane(ctx, control, kNamePane, racer, "results");
+}
+void NetplayRacerNameOnPane(CpuContext* ctx, uint32_t control, uint32_t pane, uint32_t racer, const char* what) {
     if (!g_menuRace || racer == g_netplaySlot || racer >= g_netplayHumans || !g_netplayHuman[racer]) return;
     const NetplayRoomEntry* entry = nullptr;
     for (const NetplayRoomEntry& e : g_room.list) if (e.slot == racer) entry = &e;
     if (!entry || entry->name.empty()) return;
     const uint32_t bmg = CustomMessages::RacerNameBmg(racer, entry->name);
     if (!bmg || !NetplayGuestRam(control)) return;
-    constexpr uint32_t kNamePane = 0x808AA39F;  // "player_name" (local_vs.cpp's results rows)
     const CpuContext saved = *ctx;
     const uint32_t info = (saved.gpr[1] - 0x200) & ~0xFu;
     for (uint32_t i = 0; i < 0xC4; i += 4) Memory::Write32(info + i, 0);
     ctx->gpr[1] = info - 0x80;
-    ctx->gpr[3] = control; ctx->gpr[4] = kNamePane; ctx->gpr[5] = bmg; ctx->gpr[6] = info;
+    ctx->gpr[3] = control; ctx->gpr[4] = pane; ctx->gpr[5] = bmg; ctx->gpr[6] = info;
     InvokeIndirectCpu(0x8063DCBCu, ctx);  // LayoutUIControl::SetTextBoxMessage
     *ctx = saved;
     static uint32_t logged = 0;
-    if (logged < 24) {
+    if (logged < 48) {
         ++logged;
-        RT_LOGF("netplay", "results: racer %u shows the name \"%s\"\n", racer, entry->name.c_str());
+        RT_LOGF("netplay", "%s: racer %u shows the name \"%s\"\n", what, racer, entry->name.c_str());
     }
 }
 
