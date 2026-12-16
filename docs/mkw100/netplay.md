@@ -557,11 +557,16 @@ friend room's page) until the race was over. Now it watches the race:
   newcomer does.
 - **Tests** (f3 `-LateJoin -LatePattern 'race 1 starts from the menu' -LateDelay 15`, Worldwide): in
   watch-ww-b the third game came at race frame 3698, caught up at 12568 of the race's 12572 (86 frames/s
-  headless, while two other games raced on the same PC; before the half-rate rendering), its race
-  agreed with the racers' at every check, it left for the vote when the room closed and raced race 2
-  as slot 2 (3 races agree). watch-ww-a found the lockstep pacing problem. The half-rate build and a
-  friend room newcomer (watch-fr-*) are not tested yet: those runs' second game failed to start (the
-  GPU could not allocate: the PC was out of memory at the time).
+  headless with VI turbo alone), its race agreed with the racers' at every check, it left for the vote
+  when the room closed and raced race 2 as slot 2 (3 races agree). watch-ww-a found the lockstep
+  pacing problem. With the half-rate rendering a friend room watcher caught up at 152 frames/s
+  (watch-fr-d: 5601 frames in 36.8 s).
+- **Not in friend rooms yet** (`MKW100_NETPLAY_FRIEND_WATCH=1` turns it on for tests): after the
+  watched race the watcher's friend room pages (section 0x56) stay on `FriendRoomWaiting` (page 0x9B)
+  while the room is at its vote (racers coming back after a GP pass it at once), so the Start never
+  reaches it; the host's vote waited for it until the race room timed out ("nothing heard for 30 s",
+  watch-fr-c, watch-fr-d). Going straight to the vote crashed before (f5-b). A friend room's newcomer
+  waits on its room page as before (watch-fr-e: it raced races 3 and 4 of the GP, 3 races agree).
 
 ## Plan: the game's own online menus (from 03.12.2026)
 

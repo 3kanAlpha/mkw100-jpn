@@ -660,10 +660,9 @@ void RaceRoomFrame(CpuContext* ctx, uint32_t section) {
     // instead crashed in the vote's driver models (f5-b): the page's own way sets them up.
     static uint32_t closedFrames = 0;
     const uint32_t top = TopPage();
-    // (Section 0x56 too: a watcher of the GP's race comes back to the room page there, netplay.cpp.)
     const bool waiting = friendRoom && !linked && members >= 2 && group.myAid != group.hostAid &&
-                         (section == kSectionWifi || section == kSectionFriendRoomPage) && top &&
-                         Memory::Read32(top + kPageId) == kPageFriendRoom && NetplayLobby::Suspended();
+                         section == kSectionWifi && top && Memory::Read32(top + kPageId) == kPageFriendRoom &&
+                         NetplayLobby::Suspended();
     closedFrames = waiting ? closedFrames + 1 : 0;
     const uint32_t roomHandler = Memory::Read32(kRoomHandler);
     if (closedFrames >= 180 && group.hostAid < NetplayLobby::kMaxAids && GuestRam(roomHandler)) {
@@ -672,14 +671,18 @@ void RaceRoomFrame(CpuContext* ctx, uint32_t section) {
         // settings come with the host's Start anyway, and its next vote is the right one).
         Memory::Write32(roomHandler + kRoomRecvPackets + group.hostAid * 4, 1u << 24 | (Netplay::WfcFriendMode() & 0xFF) << 8 | 0x7Fu);
     }
-    // A newcomer waiting on its search page (or the friend room's page) while the room races watches
-    // the race (Netplay::WfcWatch; MKW100_NETPLAY_NO_WATCH=1: not). The race room refuses while no
-    // race runs, so it asks again every few seconds.
+    // A newcomer waiting on its search page while the room races watches the race (Netplay::WfcWatch;
+    // MKW100_NETPLAY_NO_WATCH=1: not). The race room refuses while no race runs, so it asks again
+    // every few seconds. Not yet in friend rooms (MKW100_NETPLAY_FRIEND_WATCH=1 for tests): after the
+    // race the watcher's friend room pages (section 0x56) stay on FriendRoomWaiting (page 0x9B) while
+    // the room is at its vote, so it never got the room's Start (watch-fr-c, watch-fr-d: the host's
+    // vote waited for it until the room timed out). A friend room's newcomer waits on its room page.
     {
         static const bool noWatch = std::getenv("MKW100_NETPLAY_NO_WATCH") != nullptr;
+        static const bool friendWatch = std::getenv("MKW100_NETPLAY_FRIEND_WATCH") != nullptr;
         static std::chrono::steady_clock::time_point onPageSince{}, lastAsk{};
         const uint32_t topId = top ? Memory::Read32(top + kPageId) : 0;
-        const bool onPage = section == kSectionWifi && (topId == kPageGlobeSearch || (friendRoom && topId == kPageFriendRoom));
+        const bool onPage = section == kSectionWifi && (topId == kPageGlobeSearch || (friendRoom && friendWatch && topId == kPageFriendRoom));
         const auto now = std::chrono::steady_clock::now();
         if (!onPage) onPageSince = {};
         else if (onPageSince == std::chrono::steady_clock::time_point{}) onPageSince = now;
