@@ -220,6 +220,7 @@ void TestFrame(CpuContext* ctx, uint32_t section) {
 // SetToSend 0x8065AE70) to every game, and the same in the friend room manager (page 0x9C) for this
 // game: the packet at +0x2C60, the sender's aid at +0x2C64, the sequence at +0x2AF8.
 constexpr uint32_t kPageFriendRoomManager = 0x9C, kPageFriendRoom = 0x9D;
+constexpr uint32_t kPageGlobeSearch = 0x8F;  // Worldwide's search page (the globe)
 constexpr uint32_t kRoomHandler = 0x809C20E0;
 constexpr uint32_t kRoomRecvPackets = 0x38;     // ROOMHandler: the packet received from each aid (u32)
 constexpr uint32_t kManagerSequence = 0x2AF8, kManagerOwnPacket = 0x2C60, kManagerOwnAid = 0x2C64;
@@ -659,8 +660,10 @@ void RaceRoomFrame(CpuContext* ctx, uint32_t section) {
     // instead crashed in the vote's driver models (f5-b): the page's own way sets them up.
     static uint32_t closedFrames = 0;
     const uint32_t top = TopPage();
-    const bool waiting = friendRoom && !linked && members >= 2 && group.myAid != group.hostAid && section == kSectionWifi &&
-                         top && Memory::Read32(top + kPageId) == kPageFriendRoom && NetplayLobby::Suspended();
+    // (Section 0x56 too: a watcher of the GP's race comes back to the room page there, netplay.cpp.)
+    const bool waiting = friendRoom && !linked && members >= 2 && group.myAid != group.hostAid &&
+                         (section == kSectionWifi || section == kSectionFriendRoomPage) && top &&
+                         Memory::Read32(top + kPageId) == kPageFriendRoom && NetplayLobby::Suspended();
     closedFrames = waiting ? closedFrames + 1 : 0;
     const uint32_t roomHandler = Memory::Read32(kRoomHandler);
     if (closedFrames >= 180 && group.hostAid < NetplayLobby::kMaxAids && GuestRam(roomHandler)) {
@@ -668,6 +671,24 @@ void RaceRoomFrame(CpuContext* ctx, uint32_t section) {
         // The mode as far as this game knows it (VS for a first-time newcomer: the race's own
         // settings come with the host's Start anyway, and its next vote is the right one).
         Memory::Write32(roomHandler + kRoomRecvPackets + group.hostAid * 4, 1u << 24 | (Netplay::WfcFriendMode() & 0xFF) << 8 | 0x7Fu);
+    }
+    // A newcomer waiting on its search page (or the friend room's page) while the room races watches
+    // the race (Netplay::WfcWatch; MKW100_NETPLAY_NO_WATCH=1: not). The race room refuses while no
+    // race runs, so it asks again every few seconds.
+    {
+        static const bool noWatch = std::getenv("MKW100_NETPLAY_NO_WATCH") != nullptr;
+        static std::chrono::steady_clock::time_point onPageSince{}, lastAsk{};
+        const uint32_t topId = top ? Memory::Read32(top + kPageId) : 0;
+        const bool onPage = section == kSectionWifi && (topId == kPageGlobeSearch || (friendRoom && topId == kPageFriendRoom));
+        const auto now = std::chrono::steady_clock::now();
+        if (!onPage) onPageSince = {};
+        else if (onPageSince == std::chrono::steady_clock::time_point{}) onPageSince = now;
+        if (!noWatch && onPage && !linked && members >= 2 && group.myAid != group.hostAid && !NetplayLobby::Suspended() &&
+            !group.hostAddress.empty() && group.hostRoomPort != 0 && !Netplay::PanelSnapshot().inRoom &&
+            now - onPageSince > std::chrono::seconds(3) && now - lastAsk > std::chrono::seconds(5)) {
+            lastAsk = now;
+            Netplay::WfcWatch(group.hostAddress + ":" + std::to_string(group.hostRoomPort), RoomName(ctx), friendRoom);
+        }
     }
     const uint32_t handler = Memory::Read32(kSelectHandler);
     // This game's course vote, for the games whose view has no room for it (their vote pages count

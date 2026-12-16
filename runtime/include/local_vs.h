@@ -11,6 +11,9 @@ void TestItems(CpuContext* ctx, uint32_t raceinfo);
 void PollFinishNow(CpuContext* ctx);
 // Adaptive frame skip past 12 racers: 30 FPS rendering while the race cannot keep 60, every race frame.
 void AdaptiveFramerate(CpuContext* ctx);
+// The running race at half rendering rate (on) or as AdaptiveFramerate has it (off), for a netplay
+// watcher catching up (netplay.cpp). ctx null: only lets AdaptiveFramerate decide again.
+void ForceHalfRate(CpuContext* ctx, bool on);
 void PrepareRace(uint32_t racedata);
 // After RaceConfig::InitRace: past 12 racers in GP, every racer's start position from the cup standings.
 void AfterInitRace(uint32_t racedata);

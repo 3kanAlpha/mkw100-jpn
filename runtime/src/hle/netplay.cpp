@@ -30,6 +30,9 @@
 #include "race_oracle.h"
 
 #include "abi_bridge.h"
+#include "audio_backend.h"
+#include "hle_stubs.h"
+#include "netplay_lobby.h"
 #include "boot_race.h"
 #include "hle/custom_messages.h"
 #include "guest_abi/player_slots.h"
@@ -90,6 +93,7 @@ static_assert(kNetplayStateBytes == NetplayWire::kStateBytes);
 constexpr uint32_t kNetplaySlots = NetplayWire::kSlots;
 constexpr uint32_t kNetplayRealRacers = 12;  // racers 0-11: the scenario's own player slots
 constexpr uint32_t kNetplayRing = 512;  // frames kept per slot
+constexpr uint32_t kNetplayWatchRing = 1u << 14;  // a watcher's: about 4.5 min, from race frame 0
 constexpr uint32_t kNetplaySendWindow = NetplayWire::kSendWindow;
 constexpr uint32_t kNetplayMaxDelay = 60;
 constexpr int kNetplayResendMs = 8;
@@ -155,7 +159,20 @@ uint32_t g_netplayHumans = 0;                        // highest human slot + 1
 
 NetplaySocket g_netplaySocket = kNetplayNoSocket;
 bool g_netplayStarted = false;
-std::vector<std::array<NetplayRingEntry, kNetplayRing>> g_netplayStates;  // [slot][frame % ring]
+std::vector<std::vector<NetplayRingEntry>> g_netplayStates;  // [slot][frame % g_netplayRingSize]
+uint32_t g_netplayRingSize = kNetplayRing;
+// Watching (Netplay::WfcWatch): a newcomer to the online pages' room while its race runs watches it,
+// as the host's game (slot 0) races it: no input of its own, every human's from the host's relay, from
+// race frame 0 on (Kind::Watch, netplay_relay.cpp). Behind the race it runs frames as fast as it can,
+// silent (VI lockstep pacing), then on at the race's own pace; when the room goes on to its vote it
+// leaves the race for its home section, where it joins the race room as everyone does.
+bool g_watching = false;
+bool g_watchFast = false;          // catching up: VI lockstep and silence are this game's
+bool g_watchLockstepOwn = false;   // VI turbo is on from here (not in a --lockstep test)
+bool g_watchSilencedOwn = false;   // and the sound silenced here
+std::chrono::steady_clock::time_point g_watchFastSince{};
+uint32_t g_watchFastFrom = 0;      // the race frame catching up began at
+uint32_t g_watchEndedFrames = 0;   // game frames since a watch ended (0: none ended): where it went
 std::array<bool, kNetplaySlots> g_netplayReady{};
 bool g_netplayBarrierPassed = false;
 uint32_t g_netplayFirstFrame = UINT32_MAX;
@@ -261,7 +278,7 @@ NetplayState NetplayNeutral() {
 }
 
 NetplayRingEntry& NetplayEntry(uint32_t slot, uint32_t frame) {
-    return g_netplayStates[slot][frame % kNetplayRing];
+    return g_netplayStates[slot][frame % g_netplayRingSize];
 }
 
 bool NetplayHas(uint32_t slot, uint32_t frame) {
@@ -274,8 +291,8 @@ bool NetplayHas(uint32_t slot, uint32_t frame) {
 constexpr uint32_t kNetplayStoreMargin = 64;
 
 void NetplayStore(uint32_t slot, uint32_t frame, const NetplayState& state) {
-    if (g_netplayLastFrame != UINT32_MAX && (frame >= g_netplayLastFrame + kNetplayRing - kNetplayStoreMargin ||
-                                             frame + kNetplayRing - kNetplayStoreMargin <= g_netplayLastFrame)) {
+    if (g_netplayLastFrame != UINT32_MAX && (frame >= g_netplayLastFrame + g_netplayRingSize - kNetplayStoreMargin ||
+                                             frame + g_netplayRingSize - kNetplayStoreMargin <= g_netplayLastFrame)) {
         return;
     }
     NetplayRingEntry& entry = NetplayEntry(slot, frame);
@@ -344,7 +361,8 @@ uint32_t NetplayHumanCount() {
 
 void NetplayStart() {
     g_netplayStarted = true;
-    g_netplayStates.assign(g_netplayHumans, {});
+    g_netplayRingSize = g_watching ? kNetplayWatchRing : kNetplayRing;
+    g_netplayStates.assign(g_netplayHumans, std::vector<NetplayRingEntry>(g_netplayRingSize));
     if (g_netplayRelay) {  // the socket is open since the join (Netplay::Validate)
         RT_LOGF("netplay", "slot %u through the host at %s:%u: %u humans (racers 0-%u), input delay %u race frames\n",
                 g_netplaySlot, g_netplayJoinHost.c_str(), unsigned(g_netplayJoinPort), NetplayHumanCount(), g_netplayHumans - 1,
@@ -376,6 +394,12 @@ NetplayHeader NetplayMakeHeader(NetplayKind kind, uint32_t count = 0, uint32_t n
 }
 
 void NetplaySend(uint32_t newest) {
+    if (g_watching) {
+        // A watcher has no input to send: a Ping tells the relay how far it knows everyone's.
+        const NetplayHeader ping = NetplayMakeHeader(NetplayKind::Ping, uint32_t(NetplayWire::Where::Racing));
+        NetplaySendTo(&ping, int(sizeof(ping)));
+        return;
+    }
     std::array<uint8_t, sizeof(NetplayHeader) + kNetplaySendWindow * kNetplayStateBytes> buffer{};
     std::array<NetplayState, kNetplaySendWindow> states{};
     uint32_t count = 0;
@@ -410,7 +434,7 @@ void NetplayAdvanceComplete() {
 
 // Another human's states for race frames newest-count+1..newest.
 void NetplayStoreRun(uint32_t slot, uint32_t newest, uint32_t count, const uint8_t* states) {
-    if (slot >= g_netplayHumans || !g_netplayHuman[slot] || slot == g_netplaySlot) return;
+    if (slot >= g_netplayHumans || !g_netplayHuman[slot] || (slot == g_netplaySlot && !g_watching)) return;
     g_netplayReady[slot] = true;  // racing, so past the start barrier
     const uint32_t first = newest + 1 - count;
     for (uint32_t i = 0; i < count; ++i) {
@@ -632,7 +656,7 @@ void NetplayResolve(uint32_t frame) {
         RT_LOGF("netplay", "race running at race frame %u\n", frame);
     }
     // Neutral for frames nobody could record yet (the first `delay` frames), identically everywhere.
-    for (uint32_t f = frame; f < frame + g_netplayDelay; ++f) {
+    for (uint32_t f = frame; f < frame + g_netplayDelay && !g_watching; ++f) {
         if (!NetplayHas(g_netplaySlot, f) && f < g_netplayFirstFrame + g_netplayDelay) {
             NetplayStore(g_netplaySlot, f, NetplayNeutral());
         }
@@ -1361,6 +1385,8 @@ void NetplayJoin() {
 
 // The in-game room ----------------------------------------------------------------------------------
 
+void NetplayWatchFast(bool fast, uint32_t frame, CpuContext* ctx = nullptr);  // below, with the race's input hook
+
 // Leaves the room (telling the host, or closing the room for everyone when hosting) and puts this
 // game's own race settings back.
 void NetplayRoomClose(bool tell) {
@@ -1392,6 +1418,8 @@ void NetplayRoomClose(bool tell) {
     g_netplaySeriesRace = -1;
     g_wfcGpOver = false;
     g_wfcVoteDone = false;
+    NetplayWatchFast(false, g_netplayLastFrame);
+    g_watching = false;
     BootRace::ResetSetup();
     BootRace::EndMenuRace();
     if (g_localVsSaved) {
@@ -1435,6 +1463,7 @@ bool NetplayInMainMenu() {
     if (!NetplayGuestRam(section)) return false;
     const uint32_t id = Memory::Read32(section);
     if (Memory::Read32(sectionMgr + 0x30) != 0) return false;
+    if (g_watching) return true;  // a watcher starts the race from its search page (or the friend room's)
     if (g_wfcRoom) return id == NetplayWfcVoteSection() || (g_wfcGpOver && id == kNetplaySectionFriendRoom);
     return id >= kNetplaySectionMainMenuFirst && id <= kNetplaySectionMainMenuLast;
 }
@@ -1461,7 +1490,8 @@ void NetplayMenuBeginRace(CpuContext* ctx) {
     // between races (wfc25-late) has no last race: its grid differed and its race crashed ("racer 0
     // has rank 0 of 24"). Friend rooms' GPs (kWfcGpRaces) will need the host's series in its Start.
     BootRace::SetSeriesRace(g_wfcRoom && g_netplayRace > 0 ? std::max(g_netplaySeriesRace, 0) : -1);
-    RT_LOGF("netplay", "race %u starts from the menu: slot %u, %u humans\n", unsigned(g_netplayRace), g_netplaySlot, g_netplayHumans);
+    RT_LOGF("netplay", "race %u starts from the menu: %s %u, %u humans\n", unsigned(g_netplayRace), g_watching ? "watching slot" : "slot",
+            g_netplaySlot, g_netplayHumans);
     if (!BootRace::StartMenuRace(ctx)) throw std::runtime_error("netplay: the race could not be started from this menu");
 }
 
@@ -1527,6 +1557,42 @@ void NetplayPublishPanel() {
 
 void NetplayAutoFrame();
 
+// A section change from the game thread, as a page's button does: SectionMgr::SetNextSection(id),
+// RequestSceneChange (BootRace::StartMenuRace).
+void NetplayGoToSection(CpuContext* ctx, uint32_t sectionMgr, uint32_t id) {
+    const CpuContext saved = *ctx;
+    ctx->gpr[3] = sectionMgr;
+    ctx->gpr[4] = id;
+    ctx->gpr[5] = 0;
+    MKW_GUEST_NEXT(80635A3C)(ctx);
+    if (Memory::Read32(sectionMgr + 0xC) != id) Memory::Write32(sectionMgr + 0xC, id);
+    ctx->gpr[3] = sectionMgr;
+    ctx->gpr[4] = 0;
+    ctx->gpr[5] = 0xFF;
+    MKW_GUEST_NEXT(80635AC8)(ctx);
+    *ctx = saved;
+}
+
+// Where a watcher goes after the race it watched: Worldwide's vote, or a friend room's page (its
+// character pages come first, as for any newcomer to a friend room: netplay_wfc.cpp's RaceRoomFrame).
+uint32_t NetplayWatchHome() {
+    return g_wfcFriend ? kNetplaySectionFriendRoom : kNetplaySectionWfcVote;
+}
+
+// The watch is over (the room went on to its vote, the host's relay sent the watcher away, or the
+// results timed out): out of the race now, wherever it is, and out of the race room (it joins it
+// as a member from its home section, as every newcomer does).
+void NetplayWatchEnd(CpuContext* ctx, const std::string& why) {
+    const uint32_t sectionMgr = Memory::Read32(kNetplaySectionMgr);
+    if (!NetplayGuestRam(sectionMgr) || Memory::Read32(sectionMgr + 0x30) != 0) return;  // a section change under way
+    const uint32_t home = NetplayWatchHome();
+    RT_LOGF("netplay", "watch: %s at race frame %u; leaving the race for section 0x%02X\n", why.c_str(), g_netplayLastFrame, home);
+    NetplayMenuRaceOver();
+    NetplayRoomClose(true);
+    NetplayGoToSection(ctx, sectionMgr, home);
+    g_watchEndedFrames = 1;
+}
+
 // The race of the room is over (Raceinfo stage 4, the same race frame everywhere): its results pages
 // count down, then the game leaves them for the main menu and the room (unless the player already
 // did, through the pages' own buttons: SectionMgr::SetNextSection, Netplay::RouteSection).
@@ -1542,6 +1608,11 @@ void NetplayResultsFrame(CpuContext* ctx) {
     if (now - g_resultsSince < kNetplayResultsTime) return;
     const uint32_t sectionMgr = Memory::Read32(kNetplaySectionMgr);
     if (!NetplayGuestRam(sectionMgr) || Memory::Read32(sectionMgr + 0x30) != 0) return;  // a section change under way
+    if (g_watching) {
+        g_resultsSince = {};
+        NetplayWatchEnd(ctx, "the watched race's results timed out");
+        return;
+    }
     RT_LOGF("netplay", "race %u: its results pages timed out; back to the room\n", unsigned(g_netplayRace));
     g_resultsSince = {};
     NetplayMenuRaceOver();
@@ -1592,6 +1663,23 @@ void NetplayMenuFrame(CpuContext* ctx) {
             RT_LOGF("netplay", "%s\n", error.what());
             // A room that could not be opened or joined is closed; a failed start leaves it as it is.
             if (!g_menuRace && !(g_room.open && g_room.welcomed)) NetplayRoomClose(false);
+        }
+    }
+    if (g_watchEndedFrames && ++g_watchEndedFrames % 120 == 0 && g_watchEndedFrames <= 600) {
+        const uint32_t sectionMgr = Memory::Read32(kNetplaySectionMgr);
+        const uint32_t section = NetplayGuestRam(sectionMgr) ? Memory::Read32(sectionMgr) : 0;
+        RT_LOGF("netplay", "watch: %u frames after the watch: section 0x%02X, next 0x%02X, change %u\n", g_watchEndedFrames,
+                NetplayGuestRam(section) ? Memory::Read32(section) : 0xFFu, NetplayGuestRam(sectionMgr) ? Memory::Read32(sectionMgr + 0xC) : 0xFFu,
+                NetplayGuestRam(sectionMgr) ? Memory::Read32(sectionMgr + 0x30) : 0xFFu);
+    }
+    if (g_watching && g_room.open) {
+        // The room closed (its vote is on) or the lobby is gone: the watch is over.
+        const bool closed = !NetplayLobby::Active() || NetplayLobby::Current().id == 0 || NetplayLobby::Suspended();
+        if (g_menuRace && g_menuRaceSeen && (closed || !g_room.error.empty())) {
+            NetplayWatchEnd(ctx, closed ? std::string("the room went on to its vote") : "the host: " + g_room.error);
+        } else if (!g_menuRace && closed) {
+            RT_LOGF("netplay", "watch: the room went on to its vote before the watch began\n");
+            NetplayRoomClose(true);
         }
     }
     if (g_room.open && g_room.menu) {
@@ -1951,6 +2039,42 @@ void NetplayObjectDump() {
 }
 void NetplayPatchOwnViewVtables();  // below, with the camera hooks
 
+namespace {
+// A watcher's pace: while the race's inputs it holds run more than a second ahead of the frame it is
+// at, it runs frames as fast as it can (VI turbo: a retrace every 1 ms), draws only every other one
+// (the game's half-rate path) and is silent; once
+// within a few frames of them, at the race's own pace with sound again.
+void NetplayWatchFast(bool fast, uint32_t frame, CpuContext* ctx) {
+    if (fast == g_watchFast) return;
+    LocalVs::ForceHalfRate(ctx, fast);  // the game's own half-rate rendering: a frame drawn of two
+    g_watchFast = fast;
+    if (fast) {
+        g_watchFastSince = std::chrono::steady_clock::now();
+        g_watchFastFrom = frame;
+        g_watchLockstepOwn = !VI_HLE_LockstepEnabled();  // a --lockstep test runs as fast as it can already
+        if (g_watchLockstepOwn) VI_HLE_SetTurbo(true);
+        g_watchSilencedOwn = !AudioBackend::Instance().Silenced();
+        if (g_watchSilencedOwn) AudioBackend::Instance().SetSilenced(true);
+        RT_LOGF("netplay", "watch: race frame %u, the race is at %u; catching up\n", frame, g_netplayComplete);
+        return;
+    }
+    if (g_watchLockstepOwn) VI_HLE_SetTurbo(false);
+    if (g_watchSilencedOwn) AudioBackend::Instance().SetSilenced(false);
+    g_watchLockstepOwn = g_watchSilencedOwn = false;
+    if (frame == UINT32_MAX || frame < g_watchFastFrom) return;  // the watch ended while catching up
+    const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - g_watchFastSince).count();
+    RT_LOGF("netplay", "watch: caught up at race frame %u (%u frames in %.1f s, %.0f frames/s)\n", frame, frame - g_watchFastFrom,
+            seconds, seconds > 0 ? double(frame - g_watchFastFrom) / seconds : 0.0);
+}
+
+void NetplayWatchPace(CpuContext* ctx, uint32_t frame) {
+    const uint32_t known = g_netplayComplete == UINT32_MAX ? frame : g_netplayComplete;
+    const uint32_t ahead = known > frame ? known - frame : 0;
+    if (!g_watchFast && ahead > 60) NetplayWatchFast(true, frame, ctx);
+    else if (g_watchFast && ahead <= 8) NetplayWatchFast(false, frame, ctx);
+}
+}  // namespace
+
 // Input::Manager::Update (0x805238F0): once per frame, after it read the controllers into the real
 // controller holders. (RealControllerHolder::Update itself is reached only through a vtable the
 // translated game does not route through the native table.)
@@ -1986,11 +2110,12 @@ extern "C" void Netplay_InputManagerUpdate_805238f0(CpuContext* ctx) {
             RT_LOGF("netplay", "race frame jumped from %u to %u\n", g_netplayLastFrame, frame);
         }
         // This client's controller, just read into holder 0: its input for frame + delay.
-        if (!NetplayHas(g_netplaySlot, frame + g_netplayDelay)) {
+        if (!g_watching && !NetplayHas(g_netplaySlot, frame + g_netplayDelay)) {
             NetplayStore(g_netplaySlot, frame + g_netplayDelay, NetplayReadState(holder));
         }
         NetplayTestHang(frame);
         NetplayResolve(frame);
+        if (g_watching) NetplayWatchPace(ctx, frame);
         if (g_netplayRelay && frame % kNetplayCheckFrames == 0) NetplaySendCheck(frame);
     }
     // Holder 0 is the one real local racer's (Netplay::LocalRacer: this client's own, or racer 0).
@@ -2822,6 +2947,14 @@ uint32_t Netplay::RouteSection(uint32_t id) {
         g_heldSceneChange = true;
         return Netplay::kRouteHold;
     }
+    if (g_menuRace && g_watching && g_menuRaceSeen) {
+        // The watched race's results pages asked for their next section: the watcher's home instead.
+        const uint32_t home = NetplayWatchHome();
+        RT_LOGF("netplay", "watch: the results asked for section 0x%02X; leaving for section 0x%02X\n", id, home);
+        NetplayMenuRaceOver();
+        NetplayRoomClose(true);
+        return home;
+    }
     if (g_menuRace) {
         if (!g_menuRaceSeen) return id;  // the race is still loading
         // A battle whose last round ended its set (a team won as many rounds as asked: BootRace) goes on
@@ -2890,6 +3023,36 @@ void Netplay::WfcRoomJoin(const std::string& address, const PanelPlayer& player,
     });
 }
 
+void Netplay::WfcWatch(const std::string& address, const std::string& name, bool friendRoom) {
+    NetplayPanelCommand([=] {
+        if (g_room.open) return;
+        std::string host;
+        uint16_t port = 0;
+        NetplayParseRoomAddress(address, host, port);
+        g_netplayHosting = false;
+        g_netplayRelayElsewhere = false;
+        g_netplayJoinHost = host;
+        g_netplayJoinPort = port;
+        g_netplaySlotGiven = false;
+        g_netplayDelayGiven = false;
+        PanelPlayer player;
+        player.name = name;
+        NetplaySetPlayer(player);
+        NetplayRoomOpen(true);
+        // A Watch instead of the Join (the same body): no slot, the race as the host's game races it.
+        const NetplayHeader watch = NetplayWire::MakeHeader(NetplayKind::Watch, NetplayWire::kAnySlot);
+        std::memcpy(g_room.join.data(), &watch, sizeof(watch));
+        g_watching = true;
+        g_wfcRoom = true;
+        g_wfcFriend = friendRoom;
+        RT_LOGF("netplay", "watch: asking the race room at %s for its race\n", address.c_str());
+    });
+}
+
+bool Netplay::Watching() {
+    return g_watching;
+}
+
 void Netplay::WfcRoomStart(uint32_t course, uint32_t racers, int series, uint32_t battle, bool teams) {
     PanelRace race;
     race.series = series;
@@ -2943,7 +3106,7 @@ float Netplay::ResultsSecondsLeft() {
 }
 
 bool Netplay::VrRace() {
-    return g_wfcRoom && !g_wfcFriend && g_room.menu && g_menuRace;  // no VR in friend rooms (stock)
+    return g_wfcRoom && !g_wfcFriend && g_room.menu && g_menuRace && !g_watching;  // no VR in friend rooms (stock), nor watched
 }
 
 uint32_t Netplay::RoomRace() {

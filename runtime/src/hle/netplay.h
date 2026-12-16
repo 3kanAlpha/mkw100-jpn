@@ -162,6 +162,11 @@ constexpr uint32_t kWorldwideRacers = 24;       // Worldwide rooms: humans and C
 constexpr uint32_t kWfcGpRaces = 4;             // races per GP (their points add up), like a cup
 // Joins the race room at HOST:PORT; host: as the room's host (slot 0, it starts the races).
 void WfcRoomJoin(const std::string& address, const PanelPlayer& player, bool host, bool friendRoom = false);
+// Watches the race running in the race room at HOST:PORT (a newcomer to the online pages' room while
+// it races): the race as the host's game races it, no input of its own; when the room goes on to its
+// vote the game leaves for Worldwide's vote or the friend room's page. A room with no race refuses.
+void WfcWatch(const std::string& address, const std::string& name, bool friendRoom);
+bool Watching();
 // Host; series: the race's index in a GP (0 its first); battle and teams as PanelRace's.
 void WfcRoomStart(uint32_t course, uint32_t racers, int series, uint32_t battle = 0, bool teams = false);
 // A friend room's mode, as the host's Start chose it (the messages page's button id: 0 VS, 1 team VS,

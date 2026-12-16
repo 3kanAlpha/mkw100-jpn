@@ -1430,7 +1430,26 @@ namespace {
 uint32_t g_framerateScene = 0;    // GameScene::SetFramerate's `this` for the running race
 bool g_framerateHalf = false;     // as last set
 bool g_framerateAdapting = false; // AdaptiveFramerate's own call
+bool g_framerateForced = false;   // LocalVs::ForceHalfRate holds half rate
+
+void SetSceneHalfRate(CpuContext* ctx, bool half) {
+    const CpuContext saved = *ctx;
+    ctx->gpr[3] = g_framerateScene;
+    ctx->gpr[4] = half ? 1 : 0;
+    g_framerateAdapting = true;
+    InvokeIndirectCpu(MKW_GADDR(8051AF84), ctx);
+    g_framerateAdapting = false;
+    *ctx = saved;
+    g_framerateHalf = half;
+}
 } // namespace
+
+void LocalVs::ForceHalfRate(CpuContext* ctx, bool on) {
+    g_framerateForced = on;
+    if (!ctx || g_framerateScene == 0 || on == g_framerateHalf) return;
+    SetSceneHalfRate(ctx, on);
+    RT_LOGF("local-vs", "frame skip %s\n", on ? "forced: 30 FPS rendering" : "no longer forced: back to 60");
+}
 
 extern "C" void LocalVs_Framerate_8051af84(CpuContext* ctx) {
     if (g_framerateAdapting) { MKW_GUEST_NEXT(8051AF84)(ctx); return; }
@@ -1459,6 +1478,7 @@ void LocalVs::AdaptiveFramerate(CpuContext* ctx) {
     static Clock::time_point start;
     static uint64_t cpuStart = 0;
     static const bool test = std::getenv("MKW100_TEST_ADAPTIVE") != nullptr;
+    if (g_framerateForced) return;
     if (!adaptiveFps.load() || (BootRace::Scripted() ? !test : thirtyFps.load()) || RaceCount() <= 12 ||
         g_framerateScene == 0)
         return;
@@ -1490,14 +1510,7 @@ void LocalVs::AdaptiveFramerate(CpuContext* ctx) {
     slow = fast = 0;
     RT_LOGF("local-vs", "adaptive frame skip: %s (%.1f frames/s, busy %.0f%%)\n",
             half ? "30 FPS rendering" : "back to 60", rate, busy * 100.0);
-    const CpuContext saved = *ctx;
-    ctx->gpr[3] = g_framerateScene;
-    ctx->gpr[4] = half ? 1 : 0;
-    g_framerateAdapting = true;
-    InvokeIndirectCpu(MKW_GADDR(8051AF84), ctx);
-    g_framerateAdapting = false;
-    *ctx = saved;
-    g_framerateHalf = half;
+    SetSceneHalfRate(ctx, half);
 }
 REGISTER_NATIVE_WRAPPER_AS(0x8051AF84, LocalVs_Framerate_8051af84, "LocalVs_Framerate_8051af84");
 

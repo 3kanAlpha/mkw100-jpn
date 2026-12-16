@@ -517,6 +517,52 @@ all three. Not yet play-tested: how the 6-digit numbers look on the VR page and 
 Not done: the friend rooms have no VR (as stock); RR's server-side copy and leaderboard (MKW100's
 server could keep one later); BR (battle) is still stock.
 
+## Watching a race (newcomers, 16.12.2026)
+
+A game that comes to an online pages' room while it races used to wait on its search page (or the
+friend room's page) until the race was over. Now it watches the race:
+
+- **Asking** (`netplay_wfc.cpp`, RaceRoomFrame): a newcomer in the lobby's group, not yet in its race
+  room, 3 s on the globe (page 0x8F) or the friend room page (0x9D) of section 0x55, while the room is
+  open (not suspended: the host is racing), asks the group's race room for its race every 5 s
+  (`Netplay::WfcWatch`). `MKW100_NETPLAY_NO_WATCH=1` turns this off.
+- **Relay** (`netplay_relay.cpp`, `Kind::Watch` = 17, same body as Join): while a race runs, the
+  relay takes the game as a watcher: a client with no slots, Welcome then the race's Start, its
+  header slot 0 (it watches the host). With no race it refuses ("no race to watch"). The slots now
+  keep the whole race (grown 4096 frames at a time, up to 65536 = 18 min; was a ring of 4096), so a
+  watcher gets every human's input from race frame 0: live frames as everyone does, and while its
+  ack lags, resends of 128 frames per slot every 40 ms (its Pings carry its ack). A watcher holds up
+  nobody: no drops, no wait at the reopen, not in the "known" frame, no Desync broadcast; its Checks
+  are compared with the race's first hash per check frame (kept for the whole race), logged as
+  "watcher X: race frame N agrees with the racers'" or "DESYNC". At the reopen the relay sends
+  watchers away (Refuse "the race is over") and drops them.
+- **The watcher's race** (`netplay.cpp`): the game races it as the host's game does: slot 0 (racer 0,
+  the real local racer on every game, so its camera and HUD are the host's), but slot 0's input
+  comes from the relay like every other human's, and it sends none (its "input" datagrams are Pings
+  with its ack). Its input ring is 16384 frames (4.5 min) instead of 512, so it holds the race from
+  frame 0. No VR for a watched race (`Netplay::VrRace`). It starts the race from whatever page it is
+  on (`NetplayInMainMenu` is true for a watcher).
+- **Catching up**: while the inputs it holds run more than 60 frames past the frame it is at, it
+  runs frames as fast as it can: VI turbo (`VI_HLE_SetTurbo`, new: a retrace every 1 ms instead of
+  16.7), the game's own half-rate rendering (`LocalVs::ForceHalfRate`: a frame drawn of two, as the
+  adaptive frame skip; the simulation is unchanged) and the sound silenced (`AudioBackend::SetSilenced`).
+  Within 8 frames it goes back to the display's period, full rendering and sound. Logged as "watch:
+  catching up" / "watch: caught up at race frame N (F frames in S s, R frames/s)". (VI lockstep
+  pacing was tried first: headless, every frame waited out its 250 ms stall fallback.)
+- **Leaving**: when the room closes (the host is back at its vote; the lobby's group is suspended),
+  the relay sends it away, its results pages time out, or they ask for their next section, the
+  watcher leaves the race (wherever it is) for Worldwide's vote (0x58) or, in a friend room, the room
+  page (0x56: its character pages come first, as for any newcomer; the newcomer's ROOM start packet
+  now also works there), leaves the race room and joins it as a member from there, as every
+  newcomer does.
+- **Tests** (f3 `-LateJoin -LatePattern 'race 1 starts from the menu' -LateDelay 15`, Worldwide): in
+  watch-ww-b the third game came at race frame 3698, caught up at 12568 of the race's 12572 (86 frames/s
+  headless, while two other games raced on the same PC; before the half-rate rendering), its race
+  agreed with the racers' at every check, it left for the vote when the room closed and raced race 2
+  as slot 2 (3 races agree). watch-ww-a found the lockstep pacing problem. The half-rate build and a
+  friend room newcomer (watch-fr-*) are not tested yet: those runs' second game failed to start (the
+  GPU could not allocate: the PC was out of memory at the time).
+
 ## Plan: the game's own online menus (from 03.12.2026)
 
 Goal: the main menu's Nintendo WFC button leads through the game's own pages (Worldwide, Regional,
@@ -627,7 +673,7 @@ Steps, each with a headless test and a play-test:
    again, so the newcomer goes to the vote with everyone and joins the race room, whose relay holds
    its Join until the room reopens. Field items' redo rolls (item_limits.cpp) restart from their
    seed at every race: carried over, they parted a newcomer's race from the others' (wfc26-late).
-   Not yet: watching the race while waiting (a newcomer sees its search page), friend rooms' GPs
+   Watching the race while waiting: since 16.12.2026 (below, "Watching a race"). Not yet: friend rooms' GPs
    for newcomers (they need the host's series in the Start).
    Past 12 players (05.12.2026): the stock pages have room for 12 aids and 12 players, so a lobby
    group (up to `NetplayLobby::kMaxGroupPlayers` = 24 players in up to 100 games) shows each game

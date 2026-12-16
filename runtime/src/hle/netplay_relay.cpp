@@ -23,6 +23,11 @@
 // nothing heard for kGone) are dropped from the room, and at each start the slots close up (0 to
 // humans-1, the host's 0 first): Start tells each client its slot for the race.
 //
+// Watchers (Kind::Watch): a game that comes to the room while its race runs (a newcomer to the online
+// pages' room) watches it: it owns no slot, gets the Start and, from race frame 0, every human's input
+// (resent kWatchFrames at a time while it catches up: the slots keep the whole race), races it as the
+// watched human's game would, and holds up nobody (no drops, no reopen wait). Reopen sends it away.
+//
 // Tests: MKW100_NETPLAY_RELAY_LAG=<ms> delays every datagram to and from the clients other than the
 // host's own game (slot 0) by that much, one way, and MKW100_NETPLAY_RELAY_LOSS=<percent> drops that
 // share in each direction, so an internet link can be tried on one PC. Lockstep makes the race
@@ -53,13 +58,15 @@ namespace NetplayRelayDetail {
 using namespace NetplayWire;
 using Clock = std::chrono::steady_clock;
 
-// Race frames kept per slot (a human's, made at its first input): about 68 s, so a game back from a
-// hang (dropped meanwhile, stall recovery) still gets every frame it missed.
-constexpr uint32_t kRing = 4096;
+// Race frames kept per slot (a human's, grown as its input comes): the whole race (up to 18 min, then
+// the oldest go), so a game back from a hang (stall recovery) and a watcher get every frame they lack.
+constexpr uint32_t kRing = 1u << 16;
+constexpr uint32_t kRingGrow = 4096;
 constexpr auto kFlushInterval = std::chrono::milliseconds(3);
 constexpr auto kStall = std::chrono::milliseconds(40);
 constexpr uint32_t kResendFrames = 8;
 constexpr uint32_t kCatchUpFrames = 96;   // per slot and resend for a client far behind (back from a hang)
+constexpr uint32_t kWatchFrames = 128;    // per slot and resend for a watcher catching up
 constexpr uint32_t kRecordMax = 48;        // states per record
 constexpr uint32_t kCheckLogEvery = 1200;  // race frames between "races agree" lines
 constexpr auto kStatsInterval = std::chrono::seconds(10);
@@ -92,6 +99,9 @@ struct Client {
     bool tool = false;              // a test tool (netplay_hub.py), not a game
     bool startAcked = false;
     bool left = false;              // sent Leave during a race: dropped when the room reopens
+    bool watcher = false;           // watches the race (Kind::Watch): no slots, holds up nobody
+    std::array<char, kNameBytes> name{};  // a watcher's (a member's is in members_)
+    bool watchDiffers = false;      // a watcher's race differed from the racers' (logged once)
     uint32_t raceSlot = kNoFrame;   // its first slot in the last race (kNoFrame: it was not in it)
     Where where = Where::Room;
     Clock::time_point lastHeard{};
@@ -232,16 +242,26 @@ public:
             if (started_ && reopenAsked_ != Clock::time_point{}) {
                 bool racing = false;
                 for (const Client& client : clients_) {
-                    racing = racing || (!client.tool && !client.left && client.where == Where::Racing &&
+                    racing = racing || (!client.tool && !client.watcher && !client.left && client.where == Where::Racing &&
                                         now - client.lastHeard < kStillRacing);
                 }
                 if (!racing || now - reopenAsked_ > kReopenWait) Reopen(now);
             }
             uint32_t known = UINT32_MAX;
+            bool watchersLeft = false;
             for (Client& client : clients_) {
+                // A watcher heard from no more (its game closed or left the race) goes.
+                if (client.watcher && !client.left && now - client.lastHeard > kGone) {
+                    RT_LOGF("netplay-relay", "watcher %s: nothing heard for %lld s; it stopped watching\n", client.name.data(),
+                            (long long)std::chrono::duration_cast<std::chrono::seconds>(kGone).count());
+                    client.left = true;
+                }
+                watchersLeft = watchersLeft || (client.watcher && client.left);
+                if (client.watcher && client.left) continue;
                 Resend(client, now);
-                if (!client.tool) known = std::min(known, client.ack == kNoFrame ? 0u : client.ack);
+                if (!client.tool && !client.watcher) known = std::min(known, client.ack == kNoFrame ? 0u : client.ack);
             }
+            if (watchersLeft) RemoveLeft(true);
             known_.store(clients_.empty() ? 0u : known, std::memory_order_relaxed);
             if (raceStarted_ && now - lastStats >= kStatsInterval) {
                 const double seconds = std::chrono::duration<double>(now - lastStats).count();
@@ -252,7 +272,7 @@ public:
                 const double frames = statsFrame_ != 0 && frame > statsFrame_ ? double(frame - statsFrame_) : 0.0;
                 uint64_t up = 0, down = 0, games = 0;
                 for (Client& client : clients_) {
-                    if (!client.tool) {
+                    if (!client.tool && !client.watcher) {
                         up += client.bytesIn;
                         down += client.bytesOut;
                         ++games;
@@ -344,10 +364,20 @@ private:
             HandleJoin(header, data, size, from);
             return;
         }
+        if (header.kind == Kind::Watch) {
+            HandleWatch(header, data, size, from);
+            return;
+        }
         Client* client = FindToken(header.token);
         if (!client) return;
         client->bytesIn += size;
         client->lastHeard = Clock::now();
+        // A watcher's datagrams (its Pings) say how far it knows every human's input.
+        if (client->watcher && started_ && header.race == race_ && header.ack != kNoFrame &&
+            (client->ack == kNoFrame || header.ack > client->ack)) {
+            client->ack = header.ack;
+            client->ackChanged = client->lastHeard;
+        }
         if (!SameAddress(client->address, from)) {
             RT_LOGF("netplay-relay", "slot %u moved from %s to %s\n", client->first, Describe(client->address).c_str(),
                     Describe(from).c_str());
@@ -365,7 +395,13 @@ private:
             SendReadySet(*client);
             break;
         case Kind::Check:
-            if (size >= sizeof(Header) + sizeof(CheckBody)) {
+            if (client->watcher) {
+                if (size >= sizeof(Header) + sizeof(CheckBody)) {
+                    CheckBody body{};
+                    std::memcpy(&body, data + sizeof(Header), sizeof(body));
+                    HandleWatcherCheck(*client, header.newest, body.hash);
+                }
+            } else if (size >= sizeof(Header) + sizeof(CheckBody)) {
                 CheckBody body{};
                 std::memcpy(&body, data + sizeof(Header), sizeof(body));
                 HandleCheck(*client, header.newest, body.hash);
@@ -392,7 +428,10 @@ private:
             }
             break;
         case Kind::Leave:
-            if (Owns(*client, 0) && options_.lobbyRoom) {
+            if (client->watcher) {
+                if (!client->left) RT_LOGF("netplay-relay", "watcher %s stopped watching\n", client->name.data());
+                client->left = true;
+            } else if (Owns(*client, 0) && options_.lobbyRoom) {
                 if (!stop_.exchange(true)) {  // a game sends Leave three times
                     RT_LOGF("netplay-relay", "the host (%s) left; the room closes\n", members_[0].name.data());
                 }
@@ -408,10 +447,10 @@ private:
     }
 
     // Drops the clients that left, and renumbers owner_ (an index into clients_).
-    void RemoveLeft() {
+    void RemoveLeft(bool watchersOnly = false) {
         bool removed = false;
         for (size_t i = clients_.size(); i-- > 0;) {
-            if (!clients_[i].left) continue;
+            if (!clients_[i].left || (watchersOnly && !clients_[i].watcher)) continue;
             for (uint32_t slot = clients_[i].first; slot < clients_[i].first + clients_[i].count; ++slot) members_[slot] = Member{};
             clients_.erase(clients_.begin() + std::ptrdiff_t(i));
             removed = true;
@@ -449,12 +488,19 @@ private:
 
     // After a race: forget it and open the room for the next one.
     void Reopen(Clock::time_point now) {
+        // The race is over: its watchers go (each comes back as a member for the next race).
+        for (Client& client : clients_) {
+            if (!client.watcher) continue;
+            if (!client.left) Refuse(client.address, client.lagged, "the race is over");
+            client.left = true;
+        }
+        watcherHashes_.clear();
         started_ = false;
         raceStarted_ = false;
         reopenAsked_ = {};
         humans_ = 0;
         if (++race_ == 0) race_ = 1;
-        for (auto& slot : ring_) std::fill(slot.begin(), slot.end(), Entry{});
+        for (auto& slot : ring_) std::vector<Entry>().swap(slot);
         std::fill(lowest_.begin(), lowest_.end(), kNoFrame);
         std::fill(newest_.begin(), newest_.end(), kNoFrame);
         std::fill(dropFrom_.begin(), dropFrom_.end(), kNoFrame);
@@ -699,7 +745,62 @@ private:
         SendWelcome(clients_.back());
     }
 
-    bool Has(uint32_t slot, uint32_t frame) const { return !ring_[slot].empty() && ring_[slot][frame % kRing].frame == frame; }
+    // A game that comes while the race runs watches it (see "Watchers" above).
+    void HandleWatch(const Header& header, const uint8_t* data, size_t size, const sockaddr_in& from) {
+        const bool lagged = lagMs_ || lossPercent_;
+        JoinBody body{};
+        std::memcpy(&body, data + sizeof(Header), std::min(size - sizeof(Header), sizeof(body)));
+        body.name[kNameBytes - 1] = 0;
+        for (Client& client : clients_) {
+            if (client.watcher && !client.left && (SameAddress(client.address, from) || (header.token && client.token == header.token))) {
+                client.lastHeard = Clock::now();
+                SendWelcome(client);  // a repeated Watch: the Welcome was lost
+                return;
+            }
+        }
+        if (body.build != 0 && (body.build != options_.build || body.pack != options_.pack)) {
+            Refuse(from, lagged, "this game's MKW100 build or pack differs from the host's");
+            return;
+        }
+        if (!started_ || reopenAsked_ != Clock::time_point{}) {
+            Refuse(from, lagged, "no race to watch");
+            return;
+        }
+        Client client;
+        client.address = from;
+        do client.token = uint32_t(tokens_()); while (client.token == 0 || FindToken(client.token));
+        client.first = 0;  // the human it watches: the host's (racer 0, the real local racer everywhere)
+        client.count = 0;
+        client.watcher = true;
+        client.where = Where::Racing;
+        client.ackChanged = client.lastHeard = Clock::now();
+        client.lagged = lagged;
+        std::memcpy(client.name.data(), body.name, kNameBytes);
+        clients_.push_back(client);
+        RT_LOGF("netplay-relay", "watcher %s came from %s at race frame %u (%u humans); it watches slot 0\n", body.name,
+                Describe(from).c_str(), Reach(0), humans_);
+        SendWelcome(clients_.back());
+    }
+
+    // A watcher's race against the racers' (every race's first hash at each check frame is kept).
+    void HandleWatcherCheck(Client& client, uint32_t frame, uint64_t hash) {
+        const auto it = watcherHashes_.find(frame);
+        if (it == watcherHashes_.end()) return;
+        if (it->second != hash) {
+            if (!client.watchDiffers) {
+                client.watchDiffers = true;
+                RT_LOGF("netplay-relay", "watcher %s: DESYNC at race frame %u (%016llx, the racers' %016llx)\n", client.name.data(), frame,
+                        (unsigned long long)hash, (unsigned long long)it->second);
+            }
+        } else if (frame % kCheckLogEvery == 0) {
+            RT_LOGF("netplay-relay", "watcher %s: race frame %u agrees with the racers'\n", client.name.data(), frame);
+        }
+    }
+
+    bool Has(uint32_t slot, uint32_t frame) const {
+        const uint32_t at = frame % kRing;
+        return at < ring_[slot].size() && ring_[slot][at].frame == frame;
+    }
 
     void HandleInput(Client& client, const Header& header, const uint8_t* data, size_t size) {
         if (!Owns(client, header.slot) || header.count == 0 || header.count > kSendWindow ||
@@ -717,11 +818,13 @@ private:
             client.ackChanged = Clock::now();
         }
         const uint32_t first = header.newest + 1 - header.count;
-        if (ring_[header.slot].empty()) ring_[header.slot].resize(kRing);
+        std::vector<Entry>& kept = ring_[header.slot];
+        if (header.newest % kRing >= kept.size()) kept.resize(std::min<size_t>(kRing, (header.newest % kRing / kRingGrow + 1) * kRingGrow));
         for (uint32_t i = 0; i < header.count; ++i) {
             const uint32_t frame = first + i;
             if (frame >= dropFrom_[header.slot]) break;  // dropped: every game drives its racer with no input
-            Entry& entry = ring_[header.slot][frame % kRing];
+            if (frame % kRing >= kept.size()) continue;  // (wrapped past the race's first 18 min)
+            Entry& entry = kept[frame % kRing];
             if (entry.frame == frame) continue;
             entry.frame = frame;
             std::memcpy(entry.state.data(), data + sizeof(Header) + i * kStateBytes, kStateBytes);
@@ -858,6 +961,7 @@ private:
         std::sort(fresh_.begin(), fresh_.end());
         fresh_.erase(std::unique(fresh_.begin(), fresh_.end()), fresh_.end());
         for (Client& client : clients_) {
+            if (client.watcher && (client.left || !client.startAcked)) continue;
             Packer packer(*this, client);
             for (size_t i = 0; i < fresh_.size();) {
                 const uint32_t slot = fresh_[i].first;
@@ -874,12 +978,15 @@ private:
     // A client that has not moved on for kStall gets the frames after its ack again.
     void Resend(Client& client, Clock::time_point now) {
         if (!raceStarted_ || now - client.ackChanged < kStall || now - client.lastResend < kStall) return;
+        if (client.watcher && !client.startAcked) return;
         Packer packer(*this, client);
         for (uint32_t slot = 0; slot < humans_; ++slot) {
             if (Owns(client, slot) || lowest_[slot] == kNoFrame) continue;
             const uint32_t from = client.ack == kNoFrame ? lowest_[slot] : std::max(client.ack + 1, lowest_[slot]);
-            const bool behind = client.ack != kNoFrame && newest_[slot] != kNoFrame && newest_[slot] > client.ack + 2 * kResendFrames;
-            uint32_t to = std::min(newest_[slot], from + (behind ? kCatchUpFrames : kResendFrames) - 1);
+            const bool behind = (client.ack != kNoFrame || client.watcher) && newest_[slot] != kNoFrame &&
+                                (client.ack == kNoFrame || newest_[slot] > client.ack + 2 * kResendFrames);
+            const uint32_t chunk = !behind ? kResendFrames : client.watcher ? kWatchFrames : kCatchUpFrames;
+            uint32_t to = std::min(newest_[slot], from + chunk - 1);
             if (dropFrom_[slot] != kNoFrame && to != kNoFrame && to >= dropFrom_[slot]) {
                 if (dropFrom_[slot] == 0) continue;
                 to = dropFrom_[slot] - 1;
@@ -914,6 +1021,7 @@ private:
         if (entry.reports++ == 0) {
             entry.slot = uint8_t(client.first);
             entry.hash = hash;
+            watcherHashes_.emplace(frame, hash);  // the whole race's, for watchers far behind
         } else if (hash != entry.hash) {
             entry.differs = true;
             if (!desynced_[client.first]) {
@@ -963,6 +1071,7 @@ private:
     Clock::time_point lastRoom_{}, lastStart_{};
     std::vector<std::pair<uint32_t, uint32_t>> fresh_;  // (slot, race frame) received since the last flush
     std::map<uint32_t, CheckEntry> checks_;
+    std::map<uint32_t, uint64_t> watcherHashes_;  // per check frame of this race, its first hash (for watchers)
     bool raceStarted_ = false;
     uint32_t lagMs_, lossPercent_;
     Clock::duration dropStall_;
