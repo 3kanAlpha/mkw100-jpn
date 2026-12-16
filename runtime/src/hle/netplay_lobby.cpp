@@ -213,8 +213,9 @@ bool ParseLobby(const uint8_t* data, int size, LobbyHeader& header) {
 // earliest game that isn't the host (a bot), which doesn't see the puppets itself. A RACE packet
 // names no sender (the vote packet's player-to-aid map is the host's, which every game echoes), so
 // each puppet shows as one more player with the template's Mii, racer and vote. Puppets count in
-// no total: the fake players themselves (the tool member) do, and race as before. Up to 24 puppets:
-// those past a view are among its Others (the friend room's second row of bubbles).
+// no total: the fake players themselves (the tool member) do, and race as before. Puppets past a
+// view are among its Others (the friend room's second row of bubbles), and past those (a friend room
+// past 24) only their votes reach the games (after the Others entries: Beyond).
 //
 // Others: each game also gets the members its view has no room for (games and puppets, in the
 // group's order, up to kMaxOthers), with each one's VR and Mii: its game's own, from that game's
@@ -690,9 +691,10 @@ private:
         target->members[index] = std::move(member);
         ++g_servedMembers;
         if (tool && (search.flags & kSearchShowFakes)) {
-            // Its fake players as puppets in the views (see above): a full view and a full row of Others.
+            // Its fake players as puppets in the views (see above): a full view, a full row of Others,
+            // and past those (a friend room past 24) members whose votes count (Beyond).
             uint32_t made = 0;
-            for (uint8_t p = 0; p < kMaxMembers && made < std::min<uint32_t>(players, kMaxAids + NetplayLobby::kMaxOthers); ++p) {
+            for (uint8_t p = 0; p < kMaxMembers && made < players; ++p) {
                 if (target->members[p]) continue;
                 auto puppet = std::make_unique<Member>();
                 puppet->puppet = true;
@@ -803,7 +805,24 @@ private:
             entry.hasMii = source->hasMii && !puppet ? 1 : 0;
             if (entry.hasMii) std::memcpy(entry.mii, source->mii.data(), sizeof(entry.mii));
         }
-        const auto out = Datagram(LobbyKind::Others, kNoAid, 0, &body, 4 + sizeof(OtherEntry) * body.count);
+        // Past those, only the votes (a byte count, then voted and course for each): an older game
+        // reads no further than the entries.
+        std::vector<uint8_t> beyond(1, 0);
+        uint32_t seen = 0;
+        for (size_t j = 0; j < group.members.size() && beyond[0] < 200; ++j) {
+            if (j == to || !(group.Game(j) || group.Puppet(j)) || m.AidOf(uint8_t(j)) != kNoAid) continue;
+            if (seen++ < body.count) continue;  // among the entries
+            const Member* source = group.members[j].get();
+            const bool puppet = source->puppet;
+            if (puppet) source = templateMember != kNoMember ? group.members[templateMember].get() : nullptr;
+            const bool voted = source && source->voted;
+            const int8_t course = !voted ? int8_t(-1) : puppet ? int8_t(source->course >= 32 ? 32 + j % 10 : (j * 5) % 32) : source->course;
+            beyond.push_back(voted ? 1 : 0);
+            beyond.push_back(uint8_t(course));
+            ++beyond[0];
+        }
+        auto out = Datagram(LobbyKind::Others, kNoAid, 0, &body, 4 + sizeof(OtherEntry) * body.count);
+        out.insert(out.end(), beyond.begin(), beyond.end());
         SendTo(socket_, out.data(), out.size(), m.address);
     }
 
@@ -879,6 +898,7 @@ struct ClientState {
     bool refused = false;   // the lobby refused the search (a friend room that can't be joined)
     NetplayLobby::Group group;
     std::vector<NetplayLobby::Other> others;  // the lobby's newest Others
+    std::vector<NetplayLobby::Vote> beyond;  // and the votes past them
     Clock::time_point lastSent{};
     bool voted = false;  // SetVote: this game's course vote, with each ping
     int8_t course = -1;
@@ -1004,6 +1024,7 @@ void Leave() {
     g_client.active = false;
     g_client.group = Group{};
     g_client.others.clear();
+    g_client.beyond.clear();
     RT_LOGF("netplay", "lobby: left\n");
 }
 
@@ -1083,6 +1104,14 @@ void Poll(std::vector<Packet>& received) {
                 RT_LOGF("netplay", "lobby: %u player(s) past this game's view\n", count);
             }
             g_client.others.resize(count);
+            // The votes past them (a newer lobby): after the entries that came.
+            const size_t beyondAt = sizeof(header) + 4 + sizeof(OtherEntry) * count;
+            g_client.beyond.clear();
+            if (size_t(size) > beyondAt) {
+                const uint32_t n = std::min<uint32_t>(buffer[beyondAt], uint32_t((size_t(size) - beyondAt - 1) / 2));
+                for (uint32_t i = 0; i < n; ++i)
+                    g_client.beyond.push_back(Vote{buffer[beyondAt + 1 + i * 2] != 0, int8_t(buffer[beyondAt + 2 + i * 2])});
+            }
             for (uint32_t i = 0; i < count; ++i) {
                 g_client.others[i].vr = body.entries[i].vr;
                 g_client.others[i].hasMii = body.entries[i].hasMii != 0;
@@ -1104,6 +1133,11 @@ void Poll(std::vector<Packet>& received) {
 }
 
 uint32_t ServedMembers() { return g_servedMembers.load(); }
+
+const std::vector<Vote>& Beyond() {
+    static const std::vector<Vote> none;
+    return g_client.active && g_client.group.id != 0 ? g_client.beyond : none;
+}
 
 const std::vector<Other>& Others() {
     static const std::vector<Other> none;

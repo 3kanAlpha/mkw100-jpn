@@ -1049,6 +1049,15 @@ Steps, each with a headless test and a play-test:
      The turns now skip this game's own bubbles (the first GlobeSearch +0x18C, its local players)
      and VR rows (FillVRControl's isLocal). Test others-ww-e: the host turns 11 bubbles and rows,
      the joiner 1.
+     **Votes past 24 (16.12.2026, `netplay_lobby.cpp`):** Others hold 12 (the pages' second row),
+     so in a friend room past 24 (up to 100) the votes from player 25 on never reached the host: not
+     counted, not waited for, never drawn. The lobby now sends, after the Others entries, the votes
+     of the members past them (a count byte, then voted and course for each: an older game reads no
+     further than its entries); `NetplayLobby::Beyond()`. They count on the vote page, the host's
+     hold waits for them, and its draw takes them as it takes the Others'. Test puppets may now go
+     past 24 (all a hub's players). Test beyond-a (f3: 2 games, 40 fakes `--show`, 48 racers):
+     "42/42 voted (12/12 here, 12/12 past 12, 18/18 past 24)" on the host, the joiner 2 + 12 + 28;
+     race 2's course came from player 14 past 12 (one past 24), 2 races of 42 humans agree.
      **Second ring / row and 24 rows (16.12.2026):** play-test: the turns were "messy". Now the
      pages get 12 more controls in their OnInit (Page::InitControlGroup 0x8060245C: the globe's 16
      and the VR page's 15 raised by 12; heap-allocated like the others' Mii group). Globe: 12 more

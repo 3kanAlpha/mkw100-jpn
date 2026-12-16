@@ -124,6 +124,14 @@ struct Other {
     std::array<uint8_t, kMiiBytes> mii{};
 };
 const std::vector<Other>& Others();
+// The votes of the group's players past those (past 24: a friend room holds up to 100), which the
+// lobby sends after the Others entries (play-test 10.12.2026: no vote may be left out). Empty out of a
+// group or from an older lobby.
+struct Vote {
+    bool voted = false;
+    int8_t course = -1;  // -1: random
+};
+const std::vector<Vote>& Beyond();
 
 // The served lobby keeps its profile id bindings in this file (before Serve; none: in memory only).
 void SetFriendKeysFile(const std::string& path);

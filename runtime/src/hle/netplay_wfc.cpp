@@ -2259,9 +2259,12 @@ void NetplayVotePick(CpuContext* ctx, uint32_t voters) {
     const NetplayLobby::Group& group = NetplayLobby::Current();
     if (!NetplayLobby::Active() || group.id == 0 || group.myAid != group.hostAid) return;
     const auto& others = NetplayLobby::Others();
-    std::vector<uint32_t> voted;
+    const auto& beyond = NetplayLobby::Beyond();  // past 24: their votes only
+    std::vector<uint32_t> voted;  // index k: others[k], or beyond[k - others.size()]
     for (uint32_t k = 0; k < others.size(); ++k)
         if (others[k].voted) voted.push_back(k);
+    for (uint32_t k = 0; k < beyond.size(); ++k)
+        if (beyond[k].voted) voted.push_back(uint32_t(others.size()) + k);
     if (voted.empty()) return;
     static std::mt19937 random{std::random_device{}()};
     const uint32_t draw = uint32_t(random() % (voters + voted.size()));
@@ -2269,7 +2272,9 @@ void NetplayVotePick(CpuContext* ctx, uint32_t voters) {
         RT_LOGF("netplay", "vote: %u vote(s) here and %u past 12; one here wins\n", voters, unsigned(voted.size()));
         return;
     }
-    const NetplayLobby::Other& winner = others[voted[draw - voters]];
+    const uint32_t winnerIndex = voted[draw - voters];
+    struct { int8_t course; } winner{winnerIndex < others.size() ? others[winnerIndex].course
+                                                                  : beyond[winnerIndex - others.size()].course};
     // The view's voters in DecideTrack's order (aids 0-11 of the room; this game's local players at
     // its aid), and the first of another game.
     const uint32_t handler = Memory::Read32(NetplayWfcImpl::kSelectHandler), sub = VoteRknetSub();
@@ -2296,7 +2301,7 @@ void NetplayVotePick(CpuContext* ctx, uint32_t voters) {
     Memory::Write8(handler + kSelectReceived + carrier * kSelectReceivedSize + kSelectReceivedVote, uint8_t(winner.course));
     ctx->gpr[3] = carrierIndex;
     RT_LOGF("netplay", "vote: %u vote(s) here and %u past 12; player %u past 12 wins (course %d), on aid %u's row\n", voters,
-            unsigned(voted.size()), voted[draw - voters] + 1, int(winner.course), carrier);
+            unsigned(voted.size()), winnerIndex + 1, int(winner.course), carrier);
 }
 
 // The host's hold for the votes past 12 (see above), around MenuScene::OnCalc.
@@ -2334,6 +2339,7 @@ void NetplayVoteHoldBefore() {
     const auto& others = NetplayLobby::Others();
     uint32_t waiting = 0;
     for (const NetplayLobby::Other& other : others) waiting += other.voted ? 0 : 1;
+    for (const NetplayLobby::Vote& vote : NetplayLobby::Beyond()) waiting += vote.voted ? 0 : 1;
     if (waiting == 0 || h.gaveUp) return;
     const auto now = std::chrono::steady_clock::now();
     if (h.since == std::chrono::steady_clock::time_point{}) {
@@ -2391,15 +2397,19 @@ void NetplayVotePageFrame(CpuContext* ctx, uint32_t page) {
     std::vector<uint32_t> voted;
     for (uint32_t k = 0; k < others.size() && k < NetplayLobby::kMaxOthers; ++k)
         if (others[k].voted) voted.push_back(k);
+    const auto& beyond = NetplayLobby::Beyond();  // past 24: their votes count too
+    uint32_t votedBeyond = 0;
+    for (const NetplayLobby::Vote& vote : beyond) votedBeyond += vote.voted ? 1 : 0;
     if (!others.empty()) {
-        const uint32_t all = votedHere + uint32_t(voted.size()), total = players + uint32_t(others.size());
+        const uint32_t all = votedHere + uint32_t(voted.size()) + votedBeyond,
+                       total = players + uint32_t(others.size() + beyond.size());
         SetVoteCounter(ctx, page, all, total);
         static uint32_t lastCounter = 0, logged = 0;
         if ((all << 16 | total) != lastCounter && logged < 30) {
             lastCounter = all << 16 | total;
             ++logged;
-            RT_LOGF("netplay", "vote page: %u/%u voted (%u/%u here, %u/%u past 12)\n", all, total, votedHere, players,
-                    unsigned(voted.size()), unsigned(others.size()));
+            RT_LOGF("netplay", "vote page: %u/%u voted (%u/%u here, %u/%u past 12, %u/%u past 24)\n", all, total, votedHere,
+                    players, unsigned(voted.size()), unsigned(others.size()), votedBeyond, unsigned(beyond.size()));
         }
     }
     if (decided && g.sawUndecided && !g.decided) {
