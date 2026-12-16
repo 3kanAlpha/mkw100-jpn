@@ -43,8 +43,8 @@
 #               to the room. They count for the room's start and race as humans (driven by the hub),
 #               but the pages show no one past the room's view of 12 players. With -Bot friend-join:
 #               they join your friend room once you open it. With -Bot friend-host: they join the
-#               bot's room, and a second bot ("bot2", headless) joins it before you (with -ShowFakes
-#               the fakes copy its packets, so you, joining after it, see them); the bot starts once
+#               bot's room, and a second bot ("bot2", headless) joins it too (with -ShowFakes the
+#               fakes copy its packets, so you see them, whoever joins first); the bot starts once
 #               everyone is in (-StartPlayers, default the fakes + you + the two bots, at most 24).
 # -ShowFakes (with -FakePlayers): the fake players also show in your menus (the globe, the vote,
 #               the friend room page), as many as fit the 12-player view, each a copy of the bot;
@@ -331,6 +331,8 @@ if ($friendBot -and $windowProcs.Count -gt 0) {
             $environment.MKW100_NETPLAY_WFC_TEST_START_MODE = "$Mode"
         }
         if (!$Lobby) { $environment.MKW100_NETPLAY_LOBBY_SERVE = '7200' }
+        # The puppets copy the second bot's packets, whenever it joins (the lobby finds it by name).
+        if ($secondBot) { $environment.MKW100_NETPLAY_LOBBY_TEST_TEMPLATE = 'bot2' }
         # The bot can crash while it boots (09.12.2026: an access violation in the GPU driver, Dawn on
         # D3D12, with the window rendering too): then it starts again, up to 3 times.
         $botCode = $null
@@ -368,6 +370,14 @@ if ($friendBot -and $windowProcs.Count -gt 0) {
                 Write-Host '  Then Friends > Create Room: the bot joins it. Start from the room page.' -ForegroundColor Green
             }
             [Console]::Beep(880, 300)
+            if ($secondBot -and !$Lobby) {
+                # The second bot starts now (a new save's first start takes a few minutes) and joins
+                # the bot's room once it is open.
+                $environment2 = @{ MKW100_NETPLAY_WFC_TEST = '1'; MKW100_NETPLAY_WFC_TEST_FRIEND = $botProfile;
+                    MKW100_NETPLAY_WFC_TEST_FRIENDS = 'join' }
+                Start-Bot 'bot2' @('--headless', '--boot-menu', '--race-auto', '--netplay-name=bot2') $environment2 (Join-Path $friendSaves 'bot2')
+                $bot2Process = $script:helpers[-1]
+            }
             if ($FakePlayers -gt 0 -and !$Lobby) {
                 # The fake players join the room your game opens, or the bot's (the bot's lobby names
                 # it: the room's first member).
@@ -383,18 +393,14 @@ if ($friendBot -and $windowProcs.Count -gt 0) {
                     } catch {}
                 }
                 if ($roomId -and $secondBot) {
-                    # The second bot joins the room before you: the first game past the host, whose
-                    # packets the fake players' puppets copy.
-                    $environment2 = @{ MKW100_NETPLAY_WFC_TEST = '1'; MKW100_NETPLAY_WFC_TEST_FRIEND = $botProfile;
-                        MKW100_NETPLAY_WFC_TEST_FRIENDS = 'join' }
-                    Start-Bot 'bot2' @('--headless', '--boot-menu', '--race-auto', '--netplay-name=bot2') $environment2 (Join-Path $friendSaves 'bot2')
+                    # Wait for the second bot in the room (the lobby logs it by its name).
                     $joined = $false
-                    for ($i = 0; $i -lt 300 -and !$joined -and !$script:helpers[-1].HasExited; ++$i) {
+                    for ($i = 0; $i -lt 300 -and !$joined -and !$bot2Process.HasExited; ++$i) {
                         Start-Sleep -Seconds 1
                         try {
                             $stream = [IO.File]::Open($botLog, 'Open', 'Read', 'ReadWrite')
                             try { $text = ([IO.StreamReader]::new($stream)).ReadToEnd() } finally { $stream.Dispose() }
-                            $joined = $text -match "joins group $roomId \(friend room\) as member 1"
+                            $joined = $text -match "bot2 \([^)]*\) joins group $roomId "
                         } catch {}
                     }
                     if ($joined) { Write-Host 'The second bot is in the room.' }

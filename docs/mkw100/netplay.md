@@ -1114,7 +1114,13 @@ Steps, each with a headless test and a play-test:
        before the window and is the template; -FakePlayers at most 21, and the bot starts at all 24
        unless -StartPlayers says otherwise. Test fhost-show-a (f3 -Third: host g0, g1 the template,
        g2 in the window's place, 21 fakes): g2's room page counts 12 and its second row 12 bubbles,
-       a puppet's vote past 12 wins on its vote page, 2 races with 24 humans. puppet-a (f3, 11 hub fakes with `--show`): the host's room page counts 12
+       a puppet's vote past 12 wins on its vote page, 2 races with 24 humans. Play-test 16.12: the
+       window joined before bot2 (a new save's first start takes minutes) and became the template,
+       so it showed 2 + 12. The lobby now takes the template by name
+       (MKW100_NETPLAY_LOBBY_TEST_TEMPLATE=bot2, set on the bot that serves it) whenever it joins,
+       and bot2 starts as soon as the bot's code is known. Test fhost-show-b (the window's stand-in
+       joins first, bot2 8 s later): its page goes from 2 to 12 plus a second row of 12, "Players:
+       24", a vote past 12 wins, the race has 24 humans. puppet-a (f3, 11 hub fakes with `--show`): the host's room page counts 12
        players, the VR page 12 rows, "Players: 13" in the help bar, the race 13 humans, checks agree;
        puppet-off (the same without `--show`): the page counts 2 as before. Server smoke test passes.
      - The Worldwide VS / Battle page (0x8C) showed the licence's u16 VR on its VS button (message

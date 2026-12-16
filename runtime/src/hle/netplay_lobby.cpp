@@ -276,8 +276,14 @@ struct LobbyGroup {
     // A real game's member (not a test tool's, not a puppet).
     bool Game(size_t i) const { return i < members.size() && members[i] && !members[i]->tool && !members[i]->puppet; }
     bool Puppet(size_t i) const { return i < members.size() && members[i] && members[i]->puppet; }
-    // The game whose packets the puppets copy: the earliest game that isn't the host.
+    // The game whose packets the puppets copy: the earliest game that isn't the host, or (tests:
+    // MKW100_NETPLAY_LOBBY_TEST_TEMPLATE=NAME, play-netplay-menu's second bot) the game of that name,
+    // whenever it joined (play-test 16.12.2026: the window joined before the second bot).
     uint8_t Template() const {
+        static const char* wanted = std::getenv("MKW100_NETPLAY_LOBBY_TEST_TEMPLATE");
+        if (wanted && wanted[0])
+            for (size_t i = 0; i < members.size(); ++i)
+                if (Game(i) && i != host && members[i]->name == wanted) return uint8_t(i);
         for (size_t i = 0; i < members.size(); ++i)
             if (Game(i) && i != host) return uint8_t(i);
         return 0xFF;
