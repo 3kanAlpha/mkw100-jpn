@@ -95,6 +95,8 @@ inline constexpr ArrayClass kClasses[] = {
     // 0x81837BC8, 0x81837DE8, 0x81838350 and 0x818383E4. Sized for 12: racers 12+ overwrote the
     // module's other data, and racer 25's record a Pulsar hook list node (26 racers jumped to 0).
     // Not in array-classes.tsv: array_sites.py only handles singletons; its sites are hand-listed.
+    // Addresses are Retro Rewind 6.13.5's; ArrayOverflow::Instance moves the table with the build
+    // (guest_abi/rr_versions.h), and array-sites.txt lists each build's sites.
     {10, "rr_racer_state", 0x8189FC60, kStaticObject, 0x0, 0x38, 0, {kNoArray, kNoArray}},
     // Balloon battle manager (0x4F8 bytes, created by 0x808697BC): {u8 held, Balloon* held[5]}[12]
     // at 0x3C4 (stride 0x18), one per player. More than 12 players: balloon_battle.cpp runs its

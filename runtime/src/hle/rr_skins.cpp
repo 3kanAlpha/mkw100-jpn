@@ -28,12 +28,14 @@
 // skins. More than 12 racers: both run natively over a per-racer table here (racers 0-11 also
 // written to Retro Rewind's own table); a CPU's pick is CpuSkin's, the same as the path builder's.
 //
-// Every address here belongs to one Retro Rewind build: the WheelWizard RetroRewind6 Code.pul,
-// SHA-256 d68778e9..., whose PAL Kamek code has the SHA-1 below. The loader writes that SHA-1 to
-// 0x800017B0. Any other build has other code at these addresses, so then every hook here runs
-// Retro Rewind's own code and a warning is logged once.
+// The addresses here are Retro Rewind 6.13.5's (Code.pul SHA-256 d68778e9...). An exe built from
+// another build listed in guest_abi/rr_versions.inc (6.14.0, SHA-256 880e5286...) uses that
+// build's: RrVersions::Map moves them. The loader writes the Kamek code SHA-1 to 0x800017B0; a
+// Code.pul that is not the build this exe was made from runs Retro Rewind's own code at every hook
+// here, and a warning is logged once (mod_build.cpp).
 
 #include "abi_bridge.h"
+#include "guest_abi/rr_versions.h"
 #include "guest_abi/array_overflow.h"
 #include "guest_abi/player_slots.h"
 #include "hle/mod_build.h"
@@ -64,9 +66,9 @@ constexpr uint32_t kArchiveModels2 = 0x158;        // kartModelsHolders2[12]
 constexpr uint32_t kSkinRacedata = 0x809BD728;     // RaceConfig::spInstance
 constexpr uint32_t kSkinPlayerType = 0x38;         // slot type, 1: CPU (see driver_manager.cpp)
 constexpr uint32_t kSkinCpuType = 1;
-constexpr uint32_t kSkinAvailable = 0x81877CF8;    // u8 [24][101]: skin n of character c exists
+const uint32_t kSkinAvailable = RrVersions::Map(0x81877CF8);    // u8 [24][101]: skin n of character c exists
 constexpr uint32_t kSkinAvailableStride = 101;
-constexpr uint32_t kSkinChosen = 0x81878670;       // u8 [4][24]: local player's skin per character
+const uint32_t kSkinChosen = RrVersions::Map(0x81878670);       // u8 [4][24]: local player's skin per character
 constexpr uint32_t kSkinCharacters = 24;
 constexpr uint32_t kSkinMax = 100;
 constexpr uint32_t kSkinRows = 4;
@@ -124,7 +126,7 @@ uint8_t PickSkin(uint32_t racer, uint32_t character) {
     return 0;
 }
 
-constexpr uint32_t kSkinDecided = 0x8189F3EC;     // u8 [12]: Retro Rewind's per-racer race skin
+const uint32_t kSkinDecided = RrVersions::Map(0x8189F3EC);     // u8 [12]: Retro Rewind's per-racer race skin
 constexpr uint32_t kSkinInline = 12;
 constexpr uint32_t kSkinRacersMax = 256;
 constexpr uint32_t kSlotCharacter = 0x34;          // Racedata + slot: character id
@@ -214,7 +216,7 @@ void ArchiveStub(CpuContext* ctx, uint32_t origin) {
     ctx->gpr[0] = ctx->gpr[11] - origin;
     const uint32_t racer = ArchiveRacer(element, origin);
     ctx->gpr[10] = racer != ArrayOverflow::kNoArray ? racer : ctx->gpr[0] / kArchiveStride;
-    InvokeIndirectCpu(0x81832CC4, ctx);  // module code, not in the base map
+    InvokeIndirectCpu(RrVersions::Map(0x81832CC4), ctx);  // module code, not in the base map
 }
 
 } // namespace
@@ -297,7 +299,7 @@ REGISTER_NATIVE_WRAPPER_AS(0x818329A0, RR_RacerSkin_818329a0, "RR_RacerSkin_8183
 // and compares the result with 30000.0f. While "All characters, vehicles and cups available"
 // (local_vs unlock_all, on by default) is on, that one call reports 30000, so the button is open
 // like the game's own unlocks. The VR shown anywhere else is untouched.
-constexpr uint32_t kOutfitCVrCheckReturn = 0x8184FF64;
+constexpr uint32_t kOutfitCVrCheckReturn = 0x8184FF64;  // 6.13.5 only
 constexpr double kOutfitCVr = 30000.0;
 
 extern "C" void RR_UserVr_8182ad58(CpuContext* ctx) {
@@ -310,3 +312,36 @@ extern "C" void RR_UserVr_8182ad58(CpuContext* ctx) {
     }
 }
 REGISTER_NATIVE_WRAPPER_AS(0x8182AD58, RR_UserVr_8182ad58, "RR_UserVr_8182ad58");
+
+// Retro Rewind 6.14.0 has no GetUserVR: OnActivate reads the license's VR points (u32) from the
+// save manager and compares them with 30000 (RKSYS::Mgr at 0x809BD748, current license u16 at
+// +0x36, licenses 0x93F0 apart, VR points at +0x9050). With the unlock on, the current license
+// holds 30000 for that call; its own VR is back right after. (In 6.13.5 the wrapper above opens
+// the button and this one only calls through.)
+constexpr uint32_t kRksysMgr = 0x809BD748;
+constexpr uint32_t kRksysCurrentLicense = 0x36;
+constexpr uint32_t kRksysLicenseStride = 0x93F0;
+constexpr uint32_t kRksysLicenseVr = 0x9050;
+constexpr uint32_t kOutfitCVrPoints = 30000;
+
+extern "C" void RR_CharacterSelectActivate_8184fed8(CpuContext* ctx) {
+    uint32_t vrAddress = 0;
+    uint32_t savedVr = 0;
+    if (RrVersions::Current() == RrVersions::Build::V6140 && KnownRrBuild() && LocalVs::UnlocksEnabled()) {
+        const uint32_t rksys = Memory::Read32(kRksysMgr);
+        if (rksys != 0) {
+            const uint32_t license = Memory::Read16(rksys + kRksysCurrentLicense);
+            const uint32_t at = rksys + kRksysLicenseVr + license * kRksysLicenseStride;
+            if (license < 4 && Memory::Contains(at, 4) && Memory::Read32(at) < kOutfitCVrPoints) {
+                vrAddress = at;
+                savedVr = Memory::Read32(at);
+                Memory::Write32(at, kOutfitCVrPoints);
+                static bool logged = false;
+                if (!logged) { logged = true; RT_LOGF("rr-skins", "Mii Outfit C unlocked (all characters available)\n"); }
+            }
+        }
+    }
+    MKW_GUEST_NEXT(8184FED8)(ctx);
+    if (vrAddress != 0) Memory::Write32(vrAddress, savedVr);
+}
+REGISTER_NATIVE_WRAPPER_AS(0x8184FED8, RR_CharacterSelectActivate_8184fed8, "RR_CharacterSelectActivate_8184fed8");

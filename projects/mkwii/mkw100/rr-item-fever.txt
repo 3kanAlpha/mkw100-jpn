@@ -20,7 +20,8 @@ chain 0x8053369C    # RaceFrameHook::Exec   (Raceinfo::Update)
 # Retro Rewind's boot-time check that the game's code is unmodified (it raises "Error 148" when
 # another mod has patched one of the instructions it lists). This build patches the game on
 # purpose, with Item Fever's item code, and stays offline.
-stub-rr 0x818656C8
+stub-rr 0x818656C8 build=5061374c   # Retro Rewind 6.13.5
+stub-rr 0x8186C78C build=7a4085f2   # Retro Rewind 6.14.0 (same function)
 
 # Item Fever's Config.pul has the name Retro Rewind's code also looks for; mount it under another.
 rename-string Binaries/Config.pul Binaries/IFCnfg.pul
@@ -144,6 +145,9 @@ own-func 0x807BC6E8   # Item::PlayerInventory::Update
 own-func 0x807BC830   # (unnamed)
 own-func 0x807BC908   # (unnamed)
 own-func 0x807BC940   # Item::PlayerInventory::SetItem; RR patches it too
+
+# Lines tagged build=PREFIX hold Retro Rewind module addresses of that Retro Rewind build only
+# (6.13.5 5061374c..., 6.14.0 7a4085f2...); every other entry is a game address and holds for both.
 
 # Item Fever patches in item, kart, object and effect functions that Retro Rewind does not patch
 # at all (no clash); Item Fever's item code relies on them (its anim holders, damage kinds, ...).
@@ -413,8 +417,10 @@ keep 0x807EE358   # CtrlRaceCount::OnUpdate
 # (r4 = 1 at the first call, 0 at the second).
 keep 0x8082A7D4   # ObjectsMgr::CreateInstance+0x50
 keep 0x8082A800   # ObjectsMgr::CreateInstance+0x7C
-nest-ctr 0x51F74 0x51F88 0x4FF0 0x9A04
+nest-ctr 0x51F74 0x51F88 0x4FF0 0x9A04 build=5061374c   # Retro Rewind 6.13.5
+nest-ctr 0x51F74 0x51F88 0x51F0 0xA62C build=7a4085f2   # Retro Rewind 6.14.0 (its wrappers moved)
 # Both packs wrap Kart::Movement::Update's call of Kart::Boost::Update (Item Fever: the Rock's giga
 # combo); Item Fever's wrapper calls Retro Rewind's.
 keep 0x8057934C   # Kart::Movement::Update+0xA70
-nest-bl 0x17234 0x39C78
+nest-bl 0x17234 0x39C78 build=5061374c   # Retro Rewind 6.13.5
+nest-bl 0x17234 0x3FA74 build=7a4085f2   # Retro Rewind 6.14.0

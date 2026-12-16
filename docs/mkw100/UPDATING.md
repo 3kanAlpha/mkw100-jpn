@@ -48,8 +48,22 @@ To bring big races back for the new build:
 
 1. Note the new digest (the build log line `[mkw100] retro-rewind Kamek code SHA-1 ...`).
 2. For each `profile=` site and each address in `rr_skins.cpp` / `item_fever.cpp`, find the same instruction in the new `Code.pul`. Most functions only move; matching the surrounding instructions (with branch offsets and `lis`/`addi` address halves masked) finds them. Re-check by hand any site whose surroundings changed.
-3. Update the addresses, then put the new digest in **both** `mod-builds.txt` and `mod_build.cpp` (keep the old line only if both builds are still supported, which needs both address sets, so normally replace it).
+3. Update the addresses, then put the new digest in **both** `mod-builds.txt` and `mod_build.cpp` (keep the old line only if both builds are still supported, which needs both address sets, so normally replace it; Retro Rewind does keep both, see below).
 4. Run the pack's 12- and 100-racer checks and a menu play test.
+
+### Retro Rewind: more than one build at once
+
+Retro Rewind keeps every supported build (today 6.13.5 and 6.14.0), so a player whose WheelWizard has not updated yet still gets big races. One MKW100 exe is translated from one `Code.pul` and supports that build; rebuild for the other. The pieces:
+
+- `runtime/include/guest_abi/rr_versions.inc` lists the builds (`MKW_RR_BUILD`: id, Kamek code SHA-1, version, name) and, per hand-written Retro Rewind address, where it is in the newer build (`MKW_RR_ADDR(6.13.5, 6.14.0)`). The hooks in `rr_skins.cpp`, `rr_voices.cpp`, `rr_ko_modes.cpp`, `local_vs.cpp`, `boot_race.cpp` and `array_overflow.h` keep naming 6.13.5 addresses: registrations and `MKW_GUEST_NEXT` move through `GuestRegion::Translate`, data addresses through `RrVersions::Map`.
+- `translate-mod` detects the build from the `Code.pul` (for RR + Item Fever from the combined marker), prints `[mkw100] module is Retro Rewind 6.14.0 ...`, moves the native index with the same table (`Translator.Core/RetroRewindVersions.cs`) and writes `cpp/mkw100_rr_build.cpp`, which sets `kMkwRetroRewindBuild` in the exe.
+- Site lines in `array-sites.txt` / `player-slot-sites.txt` carry `build=<SHA-1 prefix>` and apply only to that build. Plan lines in `rr-item-fever.txt` can carry the same tag (`stub-rr`, `nest-bl`, `nest-ctr` name Retro Rewind module addresses).
+- `mod-builds.txt` and `Build-MKW100.ps1` (`$knownPul`) list every build. The runtime (`mod_build.cpp`) accepts only the build the exe was made from and logs `this exe was built for ..., but the Code.pul is ...` otherwise (12 racers, pack hooks off).
+- Layout changes go next to the address: `rr_ko_modes.cpp` moves the KO::Mgr fields by 6 bytes for 6.14.0 (its new `localOrder`/`fieldSize`) and Pulsar::System's fields from 0x80 on by 0x5C (KO manager 0xF0 -> 0x14C, racer count 0x108 -> 0x164; the rr-pulsar source does not show this, the binary does: compare the offsets loaded off `System::sInstance` in both Code.pul files). `rr_skins.cpp` handles 6.14.0's Outfit C check, which reads the license's VR directly instead of calling `GetUserVR`.
+- Retro Rewind's static per-racer arrays move too, and a 12-entry array written by player id overflows into whatever the new build put after it. 6.14.0 put the Settings manager pointer 0x54 bytes after CustomItems' fallback-item flags (a 100-racer race read settings through a garbage pointer), so those accesses got `index` sites in both builds. After an update, check the headless runs for `unmapped guest touch` and look at what sits after each 12-entry array the hooks or sites do not cover.
+- Retro Rewind updates ship as a delta zip (6.14.0: 1144 files): a 6.14.0 install is the 6.13.5 pack with the zip on top. Stage it that way for tests.
+
+A new Retro Rewind build: add an `MKW_RR_BUILD` line, a column of addresses (or, past two builds, extend the table to one column per build), its `build=` sites (all `mulli rX, rY, 0xF0` in the module are slot sites), its plan lines and digests; compare the rr-pulsar source between the two tags for layout changes of the structures the hooks read.
 
 ### Retro Rewind with Item Fever's items
 

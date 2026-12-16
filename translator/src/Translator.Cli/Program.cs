@@ -60,6 +60,33 @@ if (functionMap is not null)
 {
     GuestSaveRestoreThunks.Current = GuestSaveRestoreThunks.FromFunctionMap(functionMap);
 }
+// mkw100: the Retro Rewind build translate-mod translates (runtime guest_abi/rr_versions.inc). The
+// runtime names Retro Rewind addresses as in the first listed build; site lines tagged `build=` and
+// the native index follow the build found here, and the exe records it (kMkwRetroRewindBuild).
+Translator.Core.RetroRewindVersions? rrVersions = null;
+if (command == "translate-mod" && project is not null &&
+    Translator.Core.RetroRewindVersions.DefaultPath(project.Runtime.NativeRegistrationRoot) is { } rrTablePath &&
+    File.Exists(rrTablePath))
+{
+    rrVersions = Translator.Core.RetroRewindVersions.Load(rrTablePath);
+    var rrPul = optionValues.GetValueOrDefault("--code-pul") ?? profile?.CodePul;
+    if (!string.IsNullOrWhiteSpace(rrPul) && File.Exists(rrPul))
+    {
+        try
+        {
+            var rrBlob = KamekPulFile.Load(rrPul)
+                .SelectRegion(optionValues.GetValueOrDefault("--region") ?? profile?.Region ?? "P").CodeBlob;
+            Translator.Core.RetroRewindVersions.Current = rrVersions.Detect(
+                rrBlob, Convert.ToHexString(SHA1.HashData(rrBlob)).ToLowerInvariant());
+        }
+        catch (Exception error) when (error is InvalidDataException or ArgumentException or InvalidOperationException or KeyNotFoundException)
+        {
+            // translate-mod reports a bad Code.pul or region itself.
+        }
+    }
+    if (Translator.Core.RetroRewindVersions.Current is { } rrBuild)
+        Console.WriteLine($"[mkw100] module is {rrBuild.Name} (Retro Rewind build {rrBuild.Id})");
+}
 // mkw100: a profile whose module combines other profiles' modules takes their sites, moved
 // (projects/mkwii/mkw100/profile-merges.txt, Translator.Core.Lifting.ProfileMerges).
 var profileMergeParts = profile?.Name is { } mergeProfileName &&
@@ -260,6 +287,9 @@ int RunCheckBaseModAwareness()
 RuntimeNativeIndex ResolveRegionalNativeIndex(string nativeSourceDirectory, string? indexPath)
 {
     var index = RuntimeNativeIndexBuilder.Resolve(nativeSourceDirectory, indexPath, Console.Error);
+    // mkw100: Retro Rewind hooks are named by the first build's addresses (RetroRewindVersions).
+    if (rrVersions is not null)
+        index = rrVersions.MapIndex(index, Translator.Core.RetroRewindVersions.Current);
     var region = GuestRegions.FromGameId(RequireProject().Identity.GameId);
     var tablePath = GuestAddressTable.DefaultPath(nativeSourceDirectory);
     // A runtime without a table can only be built for PAL.
@@ -2164,6 +2194,10 @@ int RunTranslateModCore(string? outputDirectoryOverride)
             "mod_data_patches_blobs"),
         profile?.Riivolution?.Xml,
         riivolutionOptions);
+
+    if (rrVersions is not null)
+        File.WriteAllText(Path.Combine(outDir, "cpp", "mkw100_rr_build.cpp"),
+            Translator.Core.RetroRewindVersions.BuildSource(Translator.Core.RetroRewindVersions.Current));
 
     if (emitCpp && cppFailureCount == 0)
     {

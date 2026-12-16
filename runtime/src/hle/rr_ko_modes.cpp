@@ -40,6 +40,7 @@
 
 #include "hle/mod_build.h"
 #include "abi_bridge.h"
+#include "guest_abi/rr_versions.h"
 #include "boot_race.h"
 #include "guest_abi/array_overflow.h"
 #include "guest_abi/player_slots.h"
@@ -73,10 +74,14 @@ constexpr uint32_t kRiStageFinishing = 3;
 constexpr uint32_t kRpPosition = 0x20, kRpLap = 0x24, kRpFlags = 0x38, kRpFinishTime = 0x40;
 
 // Pulsar::System
-constexpr uint32_t kRrSystem = 0x8189E6F8;  // System::sInstance
-constexpr uint32_t kSysContext = 0x60, kSysKoMgr = 0xF0, kSysRacers = 0x108;
+const uint32_t kRrSystem = RrVersions::Map(0x8189E6F8);  // System::sInstance
+// Pulsar::System fields. Retro Rewind 6.14.0 grew the class: every field from 0x80 on sits 0x5C
+// bytes later there (KO manager 0xF0 -> 0x14C, racer count 0x108 -> 0x164; context stays at 0x60).
+const uint32_t kSysShift = RrVersions::Current() == RrVersions::Build::V6140 ? 0x5C : 0;
+constexpr uint32_t kSysContext = 0x60;
+const uint32_t kSysKoMgr = 0xF0 + kSysShift, kSysRacers = 0x108 + kSysShift;
 constexpr uint32_t kCtxKoFinal = 1u << 6, kCtxModeKo = 1u << 9, kCtxModeLapKo = 1u << 10;
-constexpr uint32_t kSysLapKoMgr = 0xF4;
+const uint32_t kSysLapKoMgr = 0xF4 + kSysShift;
 constexpr uint32_t kLapCount = 0xB48 + 0x25;          // RacedataSettings lapCount
 constexpr uint32_t kLapCounterName = 0x808A9CC7;     // the lap counter's resource name, "la"p_number
 
@@ -133,12 +138,12 @@ bool SpareLocal() {
 // Lap KO (and the LapKO::Mgr under KO Royale)
 // ---------------------------------------------------------------------------------------------
 namespace lapko {
-constexpr uint32_t kInitForRace = 0x8180FABC;
-constexpr uint32_t kUpdateFrame = 0x81810610;
-constexpr uint32_t kProcessElimination = 0x8180FF90;
-constexpr uint32_t kDisplayTick = 0x8180B308;        // EliminationDisplay::Tick()
-constexpr uint32_t kDisplayRecord = 0x8180B330;      // EliminationDisplay::RecordRoundElimination(id, round)
-constexpr uint32_t kUsualLapCount = 0x818108B0;      // Mgr::GetUsualTrackLapCount
+const uint32_t kInitForRace = RrVersions::Map(0x8180FABC);
+const uint32_t kUpdateFrame = RrVersions::Map(0x81810610);
+const uint32_t kProcessElimination = RrVersions::Map(0x8180FF90);
+const uint32_t kDisplayTick = RrVersions::Map(0x8180B308);        // EliminationDisplay::Tick()
+const uint32_t kDisplayRecord = RrVersions::Map(0x8180B330);      // EliminationDisplay::RecordRoundElimination(id, round)
+const uint32_t kUsualLapCount = RrVersions::Map(0x818108B0);      // Mgr::GetUsualTrackLapCount
 constexpr uint32_t kVanish = 0x80534C78;             // RaceinfoPlayer::Vanish
 // LapKO::Mgr fields
 constexpr uint32_t kKoPerRace = 0x0, kPlan = 0x1, kTotalRounds = 0xD, kActive = 0xE, kCrossed = 0x1A;
@@ -424,14 +429,21 @@ bool Eligible() { return KnownOffline() && System() != 0 && Memory::Read8(System
 // KO (a VS series)
 // ---------------------------------------------------------------------------------------------
 namespace ko {
-constexpr uint32_t kUpdate = 0x8180D710;            // Mgr::Update (race frame hook)
-constexpr uint32_t kPrepareNextRace = 0x8180C794;   // Mgr::PrepareOfflineVSNextRace
-constexpr uint32_t kAddRaceStats = 0x8180CA20;      // Mgr::AddRaceStats
+const uint32_t kUpdate = RrVersions::Map(0x8180D710);            // Mgr::Update (race frame hook)
+const uint32_t kPrepareNextRace = RrVersions::Map(0x8180C794);   // Mgr::PrepareOfflineVSNextRace
+const uint32_t kAddRaceStats = RrVersions::Map(0x8180CA20);      // Mgr::AddRaceStats
 constexpr uint32_t kSetPrevFinishPos = 0x8052E658;  // RacedataPlayer::SetPrevFinishPos
 constexpr uint32_t kComputePlayerCounts = 0x8052F788;
-// KO::Mgr fields
-constexpr uint32_t kStatus = 0x0, kWouldBeOut = 0x18, kOffline = 0x26, kRaceNumber = 0x27, kRacesPerKo = 0x29;
-constexpr uint32_t kKoPerRace = 0x2A, kAlwaysFinal = 0x2B, kThreshold = 0x2D, kChange = 0x2E, kWinner = 0x2F;
+// KO::Mgr fields. Retro Rewind 6.14.0 put u8 localOrder[4], u8 fieldSize and bool localsArranged
+// in front of status[12][2] (offline KO moves the surviving local players' pads down), so every
+// field from status on sits 6 bytes later there.
+const bool kKoLocalOrder = RrVersions::Current() == RrVersions::Build::V6140;
+const uint32_t kKoShift = kKoLocalOrder ? 6 : 0;
+constexpr uint32_t kFieldSize = 0x4;  // 6.14.0: racers the last knockout left, 0 for a new series
+const uint32_t kStatus = 0x0 + kKoShift, kWouldBeOut = 0x18 + kKoShift, kOffline = 0x26 + kKoShift;
+const uint32_t kRaceNumber = 0x27 + kKoShift, kRacesPerKo = 0x29 + kKoShift, kKoPerRace = 0x2A + kKoShift;
+const uint32_t kAlwaysFinal = 0x2B + kKoShift, kThreshold = 0x2D + kKoShift, kChange = 0x2E + kKoShift;
+const uint32_t kWinner = 0x2F + kKoShift;
 enum : uint8_t { kNormal = 0, kTie = 1, kKod = 2 };
 
 // Status by player id, all racers (offline, aid = player id and the hud slot is 0); ids 0-11 are
@@ -508,17 +520,17 @@ void EndSeries() {
 // KO Royale (a VS race with balloons on LapKO::Mgr: the last balloon lost knocks a racer out)
 // ---------------------------------------------------------------------------------------------
 namespace royale {
-constexpr uint32_t kAddBalloons = 0x8180846C;        // AddBalloons(balloonMgr, id, count)
-constexpr uint32_t kBalloonEliminations = 0x81809B8C;  // ProcessBalloonEliminations(lapKoMgr, balloonMgr)
-constexpr uint32_t kFinishSole = 0x81809D44;         // FinishSoleActiveUnfinishedPlayer(lapKoMgr, raceinfo)
-constexpr uint32_t kRemoveHit = 0x8180936C;          // OnRemoveHit(raceMode, hitter, hit), r31 = item object
-constexpr uint32_t kMoveHit = 0x81809490;            // OnMoveHit(raceMode, losing, gaining)
-constexpr uint32_t kPoweredHit = 0x81809688;         // FinishPoweredHitAction(action, source)
-constexpr uint32_t kShouldApply = 0x8180902C;        // ShouldApplyBattleRoyale()
-constexpr uint32_t kStartingBalloons = 0x81808544;   // GetStartingBalloonCountSetting()
-constexpr uint32_t kLossBlink = 0x81808590;          // StartBalloonLossBlink(id)
-constexpr uint32_t kVictimProtected = 0x81808C3C;    // IsMushroomStealVictimProtected(id)
-constexpr uint32_t kClearGolden = 0x81808F18;        // ClearActiveGoldenMushroom(id)
+const uint32_t kAddBalloons = RrVersions::Map(0x8180846C);        // AddBalloons(balloonMgr, id, count)
+const uint32_t kBalloonEliminations = RrVersions::Map(0x81809B8C);  // ProcessBalloonEliminations(lapKoMgr, balloonMgr)
+const uint32_t kFinishSole = RrVersions::Map(0x81809D44);         // FinishSoleActiveUnfinishedPlayer(lapKoMgr, raceinfo)
+const uint32_t kRemoveHit = RrVersions::Map(0x8180936C);          // OnRemoveHit(raceMode, hitter, hit), r31 = item object
+const uint32_t kMoveHit = RrVersions::Map(0x81809490);            // OnMoveHit(raceMode, losing, gaining)
+const uint32_t kPoweredHit = RrVersions::Map(0x81809688);         // FinishPoweredHitAction(action, source)
+const uint32_t kShouldApply = RrVersions::Map(0x8180902C);        // ShouldApplyBattleRoyale()
+const uint32_t kStartingBalloons = RrVersions::Map(0x81808544);   // GetStartingBalloonCountSetting()
+const uint32_t kLossBlink = RrVersions::Map(0x81808590);          // StartBalloonLossBlink(id)
+const uint32_t kVictimProtected = RrVersions::Map(0x81808C3C);    // IsMushroomStealVictimProtected(id)
+const uint32_t kClearGolden = RrVersions::Map(0x81808F18);        // ClearActiveGoldenMushroom(id)
 constexpr uint32_t kBalloonGlobal = 0x809C4748;      // RaceBalloonManager (balloon_battle.cpp)
 constexpr uint32_t kRelease = 0x80869FD0;            // RaceBalloonManager::Remove
 constexpr uint32_t kTransfer = 0x8086A0DC;           // RaceBalloonManager::Move
@@ -732,6 +744,9 @@ extern "C" void RrKoModes_KoPrepareNextRace_8180c794(CpuContext* ctx) {
         }
         CallGuest(ctx, ko::kComputePlayerCounts, menu, menu + 4, menu + 5, menu + 6);
         for (uint32_t id = 0; id < PlayerSlots::kMaxPlayers; ++id) ko::SetStatus(mgr, id, ko::kNormal);
+        // 6.14.0 counts the field it left (at most its 12 inline slots), so its next race is not
+        // taken for a new series; the local players keep their own pads past 12 (localOrder stays).
+        if (ko::kKoLocalOrder) Memory::Write8(mgr + ko::kFieldSize, uint8_t(std::min<size_t>(kept.size(), 12)));
         LocalVs::KoKeep(kept);
         RT_LOGF("rr-ko", "ko: next race with %u of %u racers (menu scenario now %u)\n", uint32_t(kept.size()), count,
                 Memory::Read8(menu + 4));
