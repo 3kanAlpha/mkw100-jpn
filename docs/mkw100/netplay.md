@@ -1049,6 +1049,21 @@ Steps, each with a headless test and a play-test:
      The turns now skip this game's own bubbles (the first GlobeSearch +0x18C, its local players)
      and VR rows (FillVRControl's isLocal). Test others-ww-e: the host turns 11 bubbles and rows,
      the joiner 1.
+     **Second ring / row and 24 rows (16.12.2026):** play-test: the turns were "messy". Now the
+     pages get 12 more controls in their OnInit (Page::InitControlGroup 0x8060245C: the globe's 16
+     and the VR page's 15 raised by 12; heap-allocated like the others' Mii group). Globe: 12 more
+     RandomMatchingPlayer bubbles (constructor 0x80607158, Load 0x80607224) show the others on an
+     outer ring (radius 192, between the first ring's bubbles: that ring is radius 140, 30 degrees
+     apart, position +404/+408 written to the pane +392 at the end of the bubble's calc 0x806074C0)
+     and, once the first row flies up (bubble state +396 2..4, row y 141, 68.4 apart), in a second
+     row under it (y 77); they glide there (12% a frame), appear and go with animation group 4 (1
+     appearing, 3 going) and the stock sound 58. VR page: 12 more rows (LayoutUIControl 0x8063D798,
+     loaded as Pages::VR::OnInit 0x8064A58C loads its rows: variant "Member%02d", anims 0/1/1), and
+     with players past 12 all 24 go in 3 columns of 8 at 0.66 size (x -172/0/172, y 140 down by
+     26.4: the control's position +0x04 and +0x1C; hidden flag +0x80). The 3 s turns stay for more
+     than 24. Tests globe2-a, vr24-a (f3 -Worldwide -Fakes 22 -Show): both games' outer ring, then
+     the second row at y 77, 24 rows in 3 columns (row 13 at -172,34, row 24 at 172,-45), the race
+     with 24 humans.
    - **The vote page past 12 (10.12.2026, `netplay_wfc.cpp`, `netplay_lobby.cpp`, `netplay.cpp`):**
      play-test 09.12: "1/12, then 12 voters" in a room of 24; players past the host's view voted
      for nothing. Each game now sends its course vote (SELECTHandler +30; 0x43 none, -1 random)

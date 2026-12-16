@@ -25,6 +25,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -2053,8 +2054,11 @@ void CallSetMiiPane(CpuContext* ctx, uint32_t control, uint32_t pane, uint32_t g
 
 // A row's Mii (index k of MiiGroup group), name and, vr != 0, VR, set as FillVRControl sets them but
 // without its animations (it plays the row's appearing again).
+void ShowVrRowOn(CpuContext* ctx, uint32_t control, uint32_t group, uint32_t k, uint32_t vr);
 void ShowVrRow(CpuContext* ctx, uint32_t page, uint32_t row, uint32_t group, uint32_t k, uint32_t vr) {
-    const uint32_t control = page + kVrPageControls + row * kVrPageControlSize;
+    ShowVrRowOn(ctx, page + kVrPageControls + row * kVrPageControlSize, group, k, vr);
+}
+void ShowVrRowOn(CpuContext* ctx, uint32_t control, uint32_t group, uint32_t k, uint32_t vr) {
     CallSetMiiPane(ctx, control, kPaneCharaIcon, group, k);
     CallSetMiiPane(ctx, control, kPaneCharaIconShadow, group, k);
     // The name: BMG 9501 with the Mii in the Text::Info (as FillVRControl).
@@ -2095,6 +2099,9 @@ struct GlobeFlip {
     std::array<uint32_t, 12> ownGroup{}, ownIndex{};
 };
 GlobeFlip g_globeFlip;
+bool VrExtraFrame(CpuContext* ctx, uint32_t page);  // below
+bool GlobeExtraFrame(CpuContext* ctx, uint32_t page);  // below
+void MakeGlobeExtra(CpuContext* ctx, uint32_t page);
 
 // The bubble's Mii panes, as RandomMatchingPlayer::SetMii 0x80607B58 sets them (chara,
 // chara_light_01, chara_light_02) but without the sound it ends with (UIControl::PlaySound): every
@@ -2471,6 +2478,7 @@ extern "C" void Netplay_VrPageAfterControlUpdate_8064aac4(CpuContext* ctx) {
     MKW_GUEST_NEXT(8064AAC4)(ctx);
     if (!Netplay::WfcMenus()) return;
     VrFlip& g = g_vrFlip;
+    if (VrExtraFrame(ctx, page)) return;  // 24 rows in 3 columns (below): no turns
     if (g.page != page) return;  // no row filled on this page yet
     const auto& others = NetplayLobby::Others();
     const uint32_t count = uint32_t(std::min<size_t>(others.size(), 12));
@@ -2520,6 +2528,10 @@ extern "C" void Netplay_GlobeAfterControlUpdate_806092c0(CpuContext* ctx) {
     GlobeFlip& g = g_globeFlip;
     if (g.page != page) {
         g = GlobeFlip{page};
+    }
+    if (GlobeExtraFrame(ctx, page)) {  // the second ring and row (below) show them
+        if (g.showingOthers) GlobeRestore(ctx, page);
+        return;
     }
     const auto& others = NetplayLobby::Others();
     const uint32_t count = uint32_t(std::min<size_t>(others.size(), 12));
@@ -2586,7 +2598,10 @@ REGISTER_NATIVE_WRAPPER_AS(0x805552C8, Netplay_MenuSceneOnCalc_805552c8, "Netpla
 extern "C" void Netplay_GlobeOnInit_80608268(CpuContext* ctx) {
     const uint32_t page = ctx->gpr[3];
     MKW_GUEST_NEXT(80608268)(ctx);
-    if (Netplay::WfcMenus()) MakeOthersGroup(ctx, g_globeOthers, page, "globe");
+    if (Netplay::WfcMenus()) {
+        MakeOthersGroup(ctx, g_globeOthers, page, "globe");
+        if (g_globeOthers.group) MakeGlobeExtra(ctx, page);
+    }
 }
 REGISTER_NATIVE_WRAPPER_AS(0x80608268, Netplay_GlobeOnInit_80608268, "Netplay_GlobeOnInit_80608268");
 
@@ -2658,3 +2673,349 @@ extern "C" void Netplay_SetTextBoxMessage_8063dcbc(CpuContext* ctx) {
     MKW_GUEST_NEXT(8063DCBC)(ctx);
 }
 REGISTER_NATIVE_WRAPPER_AS(0x8063DCBC, Netplay_SetTextBoxMessage_8063dcbc, "Netplay_SetTextBoxMessage_8063dcbc");
+
+
+// ---- The Worldwide globe's second ring and row (16.12.2026) ----
+//
+// Play-test 16.12.2026: the globe's turns (every 3 s the bubbles switch to the players past 12) were
+// "messy"; the friend room shows them in a second row. The globe (Pages::GlobeSearch) has 12
+// RandomMatchingPlayer bubbles (0x1B8 each, constructor 0x80607158, Load(bubble, index) 0x80607224):
+// while it searches they sit on a ring around the globe (radius 140, 30 degrees apart; position +404,
+// +408 in the layout's units, written to the bubble's pane +392 at the end of its calc 0x806074C0,
+// x times 0.73 on a wide screen), and once the room is complete they fly into a row at the top
+// (state +396: 2 circling, 3 flying, 4 there; y 141, 68.4 apart). Their animation group 4 is 0
+// hidden, 1 appearing, 2 shown, 3 going (IsShowing 0x80607BE4).
+//
+// Here the page gets 12 more bubbles, made in its OnInit (its control group 16 + 12, the current
+// heap, as its Mii group for the others): the players past 12 (NetplayLobby::Others) show in them
+// as the others' Miis (g_globeOthers), on an outer ring between the first ring's bubbles while it
+// searches and in a second row under the first once the first flies up. Their state stays 1, and
+// this code moves them (a little each frame, so they glide). The 3 s turns stay for a room past 24
+// (there are no more bubbles).
+namespace {
+constexpr uint32_t kGlobeExtra = 12, kGlobeStockControls = 16;
+constexpr uint32_t kGlobeBubbleState = 396, kGlobeBubblePos = 404;
+constexpr float kGlobeOuterRadius = 192.0f, kGlobeRowY = 141.0f, kGlobeRowGap = 64.0f, kGlobeRowStep = 68.4f;
+struct GlobeExtra {
+    uint32_t page = 0;
+    std::array<uint32_t, kGlobeExtra> bubble{};
+    std::array<bool, kGlobeExtra> shown{};
+    std::array<float, kGlobeExtra> x{}, y{};
+    uint32_t frames = 0;
+    bool row = false;
+};
+GlobeExtra g_globeExtra;
+
+uint32_t GlobeCall(CpuContext* ctx, uint32_t fn, uint32_t r3, uint32_t r4 = 0, uint32_t r5 = 0, uint32_t r6 = 0) {
+    const CpuContext saved = *ctx;
+    ctx->gpr[1] = saved.gpr[1] - 0x80;
+    ctx->gpr[3] = r3; ctx->gpr[4] = r4; ctx->gpr[5] = r5; ctx->gpr[6] = r6;
+    switch (fn) {
+    case 0x80229814: MKW_GUEST_FUNC(80229814)(ctx); break;  // EGG::Heap::Alloc(size, align, heap)
+    case 0x80607158: MKW_GUEST_FUNC(80607158)(ctx); break;  // RandomMatchingPlayer::RandomMatchingPlayer
+    case 0x8060246C: MKW_GUEST_FUNC(8060246C)(ctx); break;  // Page::AddControl(page, index, control, 0)
+    case 0x80607224: MKW_GUEST_FUNC(80607224)(ctx); break;  // RandomMatchingPlayer::Load(bubble, index)
+    case 0x8063D74C: MKW_GUEST_FUNC(8063D74C)(ctx); break;  // UIControl::PlaySound(control, id, -1)
+    default: break;
+    }
+    const uint32_t result = ctx->gpr[3];
+    *ctx = saved;
+    return result;
+}
+
+// A bubble's animation group 4 to anim (1 appearing, 3 going), from its start.
+void GlobeBubbleAnim(CpuContext* ctx, uint32_t bubble, uint32_t anim) {
+    const uint32_t groups = Memory::Read32(bubble + 152);
+    if (!NetplayWfcImpl::GuestRam(groups)) return;
+    const CpuContext saved = *ctx;
+    ctx->gpr[1] = saved.gpr[1] - 0x80;
+    ctx->gpr[3] = groups + 4 * 68;
+    ctx->gpr[4] = anim;
+    ctx->fpr[1].d = 0.0;
+    MKW_GUEST_FUNC(8063C91C)(ctx);  // AnimationGroup::PlayAnimationAtFrame
+    *ctx = saved;
+}
+uint32_t GlobeBubbleAnimNow(uint32_t bubble) {
+    const uint32_t groups = Memory::Read32(bubble + 152);
+    return NetplayWfcImpl::GuestRam(groups) ? Memory::Read32(groups + 4 * 68 + 56) : 0;
+}
+
+void GlobeWritePos(uint32_t bubble, float x, float y) {
+    uint32_t bits;
+    std::memcpy(&bits, &x, 4);
+    Memory::Write32(bubble + kGlobeBubblePos, bits);
+    std::memcpy(&bits, &y, 4);
+    Memory::Write32(bubble + kGlobeBubblePos + 4, bits);
+}
+
+void MakeGlobeExtra(CpuContext* ctx, uint32_t page) {
+    g_globeExtra = GlobeExtra{};
+    uint32_t made = 0;
+    for (uint32_t k = 0; k < kGlobeExtra; ++k) {
+        const uint32_t bubble = GlobeCall(ctx, 0x80229814, kGlobePlayerSize, 4, 0);
+        if (!NetplayWfcImpl::GuestRam(bubble)) break;
+        GlobeCall(ctx, 0x80607158, bubble);
+        GlobeCall(ctx, 0x8060246C, page, kGlobeStockControls + k, bubble, 0);
+        GlobeCall(ctx, 0x80607224, bubble, k);
+        g_globeExtra.bubble[k] = bubble;
+        ++made;
+    }
+    if (made == kGlobeExtra) g_globeExtra.page = page;
+    RT_LOGF("netplay", "globe: %u more bubble(s) for the players past 12%s\n", made,
+            made == kGlobeExtra ? "" : " (not all: none are used)");
+}
+
+int GlobeExtraIndex(uint32_t bubble) {
+    if (!g_globeExtra.page) return -1;
+    for (uint32_t k = 0; k < kGlobeExtra; ++k)
+        if (g_globeExtra.bubble[k] == bubble) return int(k);
+    return -1;
+}
+
+// Each frame (GlobeSearch::AfterControlUpdate): who shows, and where they go. True: the extra
+// bubbles show the others (the page's own turns stay off).
+bool GlobeExtraFrame(CpuContext* ctx, uint32_t page) {
+    GlobeExtra& g = g_globeExtra;
+    if (g.page != page) return false;
+    const auto& others = NetplayLobby::Others();
+    const uint32_t count = uint32_t(std::min<size_t>(others.size(), kGlobeExtra));
+    if (others.size() > kGlobeExtra) return false;  // more than fit: the turns
+    const uint32_t group = OthersMiiGroup(ctx, g_globeOthers, page);
+    if (!group) return true;
+    // The first row flies up once the room is complete: the second follows.
+    const uint32_t first = page + kGlobePlayers;
+    if (!g.row && Memory::Read32(first + kGlobeBubbleState) >= 2) {
+        g.row = true;
+        RT_LOGF("netplay", "globe: the %u bubble(s) past 12 go to a second row\n", count);
+    }
+    const bool refresh = (++g.frames % 60) == 0;  // the others' order can change
+    uint32_t appeared = 0;
+    for (uint32_t k = 0; k < kGlobeExtra; ++k) {
+        const uint32_t bubble = g.bubble[k];
+        const bool want = k < count;
+        const float angle = 1.5707963f - (float(k) + 0.5f) * 0.5235988f;
+        if (want && !g.shown[k]) {
+            g.shown[k] = true;
+            g.x[k] = kGlobeOuterRadius * std::cos(angle);
+            g.y[k] = kGlobeOuterRadius * std::sin(angle);
+            Memory::Write32(bubble + kGlobeMiiGroup, group);
+            Memory::Write32(bubble + kGlobeMiiIndex, k);
+            CallGlobeSetMii(ctx, bubble);
+            Memory::Write32(bubble + kGlobeBubbleState, 1);
+            const uint32_t now = GlobeBubbleAnimNow(bubble);
+            if (now == 0 || now == 3) GlobeBubbleAnim(ctx, bubble, 1);
+            ++appeared;
+        } else if (!want && g.shown[k]) {
+            g.shown[k] = false;
+            const uint32_t now = GlobeBubbleAnimNow(bubble);
+            if (now == 1 || now == 2) GlobeBubbleAnim(ctx, bubble, 3);
+        } else if (want && refresh) {
+            Memory::Write32(bubble + kGlobeMiiGroup, group);
+            Memory::Write32(bubble + kGlobeMiiIndex, k);
+            CallGlobeSetMii(ctx, bubble);
+        }
+        if (!g.shown[k]) continue;
+        const float tx = g.row ? kGlobeRowStep * (float(k) - 0.5f * float(count - 1)) : kGlobeOuterRadius * std::cos(angle);
+        const float ty = g.row ? kGlobeRowY - kGlobeRowGap : kGlobeOuterRadius * std::sin(angle);
+        g.x[k] += (tx - g.x[k]) * 0.12f;
+        g.y[k] += (ty - g.y[k]) * 0.12f;
+    }
+    if (g.frames % 120 == 0 && count) {
+        static uint32_t posLogged = 0;
+        const uint32_t pane = Memory::Read32(g.bubble[0] + 392), last = Memory::Read32(g.bubble[count - 1] + 392);
+        auto f = [](uint32_t a) { const uint32_t v = Memory::Read32(a); float x; std::memcpy(&x, &v, 4); return x; };
+        if (posLogged++ < 12 && NetplayWfcImpl::GuestRam(pane) && NetplayWfcImpl::GuestRam(last))
+            RT_LOGF("netplay", "globe: %s; bubble 1 at %.0f,%.0f, bubble %u at %.0f,%.0f, showing %u (anim %u)\n",
+                    g.row ? "second row" : "outer ring", f(pane + 44), f(pane + 48), count, f(last + 44), f(last + 48),
+                    unsigned(GlobeBubbleShowing(ctx, g.bubble[0])), GlobeBubbleAnimNow(g.bubble[0]));
+    }
+    if (appeared) {
+        GlobeCall(ctx, 0x8063D74C, g.bubble[0], 58, uint32_t(-1));  // the stock bubbles' appearing sound
+        static uint32_t logged = 0;
+        if (logged++ < 8) RT_LOGF("netplay", "globe: %u more player(s) past 12 show (%u in all)\n", appeared, count);
+    }
+    return true;
+}
+}  // namespace
+
+
+// RandomMatchingPlayer's calc: the extra bubbles' places (written before it puts them on the pane).
+extern "C" void Netplay_GlobeBubbleCalc_806074c0(CpuContext* ctx) {
+    const int k = GlobeExtraIndex(ctx->gpr[3]);
+    if (k >= 0) {
+        Memory::Write32(ctx->gpr[3] + kGlobeBubbleState, 1);
+        GlobeWritePos(ctx->gpr[3], g_globeExtra.x[k], g_globeExtra.y[k]);
+    }
+    MKW_GUEST_NEXT(806074C0)(ctx);
+}
+REGISTER_NATIVE_WRAPPER_AS(0x806074C0, Netplay_GlobeBubbleCalc_806074c0, "Netplay_GlobeBubbleCalc_806074c0");
+
+// ---- The VR page's rows past 12 (16.12.2026) ----
+//
+// The VR page (Pages::VR, OnInit 0x8064A58C) has 12 rows (LayoutUIControl, 0x174 each, at +0x7B8;
+// control group 15, rows at 3-14), in 2 columns of 6 (x -130 / 130, y 140 down by 40: the control's
+// position +0x04 x, +0x08 y, +0x10/+0x14 scale, and the same at +0x1C as loaded). A row stays hidden
+// (+0x80) until FillVRControl fills it. The page gets 12 more rows, loaded as its own (the layout's
+// variant of the same index, anims 0/1/1), and with players past 12 all 24 go in 3 columns of 8 at
+// two thirds of their size: the others (NetplayLobby::Others) in the new rows, as ShowVrRow fills a
+// row. The 3 s turns stay for a room past 24.
+namespace {
+constexpr uint32_t kVrExtra = 12, kVrStockControls = 15;
+constexpr uint32_t kControlHidden = 0x80, kControlPos = 0x04, kControlLoadedPos = 0x1C;
+constexpr float kVrColumn = 172.0f, kVrTop = 140.0f, kVrLine = 26.4f, kVrScale = 0.66f;
+struct VrExtra {
+    uint32_t page = 0;
+    std::array<uint32_t, kVrExtra> row{};
+    std::array<bool, kVrExtra> shown{};
+    std::array<float, 12> stockX{}, stockY{};
+    uint32_t frames = 0;
+    bool laidOut = false;
+};
+VrExtra g_vrExtra;
+
+float ReadF(uint32_t a) { const uint32_t v = Memory::Read32(a); float x; std::memcpy(&x, &v, 4); return x; }
+void WriteF(uint32_t a, float x) { uint32_t v; std::memcpy(&v, &x, 4); Memory::Write32(a, v); }
+void PlaceControl(uint32_t control, float x, float y, float scale) {
+    for (const uint32_t at : {kControlPos, kControlLoadedPos}) {
+        WriteF(control + at, x);
+        WriteF(control + at + 4, y);
+        WriteF(control + at + 0xC, scale);
+        WriteF(control + at + 0x10, scale);
+    }
+}
+void VrRowAnim(CpuContext* ctx, uint32_t control, uint32_t group, uint32_t anim) {
+    const uint32_t groups = Memory::Read32(control + 152);
+    if (!NetplayWfcImpl::GuestRam(groups)) return;
+    const CpuContext saved = *ctx;
+    ctx->gpr[1] = saved.gpr[1] - 0x80;
+    ctx->gpr[3] = groups + group * 68;
+    ctx->gpr[4] = anim;
+    ctx->fpr[1].d = ReadF(0x808998A8);  // the page's start frame
+    MKW_GUEST_FUNC(8063C91C)(ctx);  // AnimationGroup::PlayAnimationAtFrame
+    *ctx = saved;
+}
+
+void MakeVrExtra(CpuContext* ctx, uint32_t page) {
+    g_vrExtra = VrExtra{};
+    const CpuContext saved = *ctx;
+    // The loader, the variant name and the anim table on the stack below the caller's.
+    const uint32_t area = (saved.gpr[1] - 0x300) & ~0xFu;
+    const uint32_t loader = area, variant = area + 0x40, anims = area + 0x60;
+    char format[16] = {};
+    for (uint32_t i = 0; i + 1 < sizeof format; ++i) format[i] = char(Memory::Read8(0x808998D4 + i));
+    {  // one integer conversion, nothing else (it goes to the host's snprintf)
+        const char* percent = std::strchr(format, '%');
+        const bool ok = percent && !std::strchr(percent + 1, '%') && std::strspn(percent + 1, "0123456789") < 3 &&
+                        percent[1 + std::strspn(percent + 1, "0123456789")] == 'd';
+        if (!ok) {
+            RT_LOGF("netplay", "vr page: unexpected row variant format; it keeps 12 rows\n");
+            return;
+        }
+    }
+    uint32_t made = 0;
+    for (uint32_t k = 0; k < kVrExtra; ++k) {
+        ctx->gpr[1] = area - 0x80;
+        ctx->gpr[3] = kVrPageControlSize; ctx->gpr[4] = 4; ctx->gpr[5] = 0;
+        MKW_GUEST_FUNC(80229814)(ctx);  // EGG::Heap::Alloc(size, align, the current heap)
+        const uint32_t row = ctx->gpr[3];
+        if (!NetplayWfcImpl::GuestRam(row)) break;
+        ctx->gpr[1] = area - 0x80; ctx->gpr[3] = row;
+        MKW_GUEST_FUNC(8063D798)(ctx);  // LayoutUIControl::LayoutUIControl
+        ctx->gpr[1] = area - 0x80; ctx->gpr[3] = page; ctx->gpr[4] = kVrStockControls + k; ctx->gpr[5] = row; ctx->gpr[6] = 0;
+        MKW_GUEST_FUNC(8060246C)(ctx);  // Page::AddControl
+        for (uint32_t i = 0; i < 0x40; i += 4) Memory::Write32(loader + i, 0);
+        Memory::Write32(loader, row);
+        char name[16];
+        std::snprintf(name, sizeof name, format, int(k));  // the page's own format ("...%d"): row k's place
+        for (uint32_t i = 0; i < sizeof name; ++i) Memory::Write8(variant + i, uint8_t(name[i]));
+        for (uint32_t i = 0; i < 48; i += 4) Memory::Write32(anims + i, Memory::Read32(0x80899878 + i));
+        ctx->gpr[1] = area - 0x80;
+        ctx->gpr[3] = loader; ctx->gpr[4] = 0x808998DF; ctx->gpr[5] = 0x808998E7; ctx->gpr[6] = variant; ctx->gpr[7] = anims;
+        MKW_GUEST_FUNC(805C2C60)(ctx);  // ControlLoader::Load(dir, file, variant, anims)
+        *ctx = saved;
+        VrRowAnim(ctx, row, 0, 0);
+        VrRowAnim(ctx, row, 1, 1);
+        VrRowAnim(ctx, row, 2, 1);
+        ctx->gpr[1] = area - 0x80; ctx->gpr[3] = loader; ctx->gpr[4] = uint32_t(-1);
+        MKW_GUEST_FUNC(805C2C20)(ctx);  // ControlLoader::~ControlLoader
+        *ctx = saved;
+        Memory::Write8(row + kControlHidden, 1);
+        g_vrExtra.row[k] = row;
+        ++made;
+    }
+    *ctx = saved;
+    if (made == kVrExtra) g_vrExtra.page = page;
+    RT_LOGF("netplay", "vr page: %u more row(s) for the players past 12 (variant format \"%s\")%s\n", made, format,
+            made == kVrExtra ? "" : " (not all: none are used)");
+}
+
+bool VrExtraFrame(CpuContext* ctx, uint32_t page) {
+    VrExtra& g = g_vrExtra;
+    if (g.page != page) return false;
+    const auto& others = NetplayLobby::Others();
+    const uint32_t count = uint32_t(std::min<size_t>(others.size(), kVrExtra));
+    if (others.size() > kVrExtra) return false;  // more than fit: the turns
+    if (count == 0 && !g.laidOut) return false;
+    const uint32_t group = OthersMiiGroup(ctx, g_vrOthers, PageOf(CurrentSection(), kPageSelectStageMgr));
+    if (!group) return false;
+    if (!g.laidOut) {
+        g.laidOut = true;
+        for (uint32_t i = 0; i < 12; ++i) {
+            const uint32_t control = page + kVrPageControls + i * kVrPageControlSize;
+            g.stockX[i] = ReadF(control + kControlLoadedPos);
+            g.stockY[i] = ReadF(control + kControlLoadedPos + 4);
+        }
+        RT_LOGF("netplay", "vr page: %u player(s) past 12: 24 rows in 3 columns\n", count);
+    }
+    // All 24 places: the page's rows first, then the new ones, 3 to a line.
+    for (uint32_t i = 0; i < 12 + kVrExtra; ++i) {
+        const uint32_t control = i < 12 ? page + kVrPageControls + i * kVrPageControlSize : g.row[i - 12];
+        const float x = (float(i % 3) - 1.0f) * kVrColumn, y = kVrTop - float(i / 3) * kVrLine;
+        PlaceControl(control, x, y, kVrScale);
+    }
+    const bool refresh = (++g.frames % 60) == 0;
+    for (uint32_t k = 0; k < kVrExtra; ++k) {
+        const uint32_t row = g.row[k];
+        const bool want = k < count;
+        if (want && (!g.shown[k] || refresh)) {
+            ShowVrRowOn(ctx, row, group, k, others[k].vr);
+            if (!g.shown[k]) {
+                VrRowAnim(ctx, row, 1, 0);  // not this game's player (FillVRControl's isLocal 0)
+                VrRowAnim(ctx, row, 2, 0);
+            }
+            Memory::Write8(row + kControlHidden, 0);
+            g.shown[k] = true;
+        } else if (!want && g.shown[k]) {
+            Memory::Write8(row + kControlHidden, 1);
+            g.shown[k] = false;
+        }
+    }
+    static uint32_t logged = 0;
+    if (refresh && logged++ < 4) {
+        const uint32_t last = g.row[count ? count - 1 : 0];
+        RT_LOGF("netplay", "vr page: rows past 12: %u shown; row 13 at %.0f,%.0f scale %.2f, row %u at %.0f,%.0f\n", count,
+                ReadF(g.row[0] + 0x4C), ReadF(g.row[0] + 0x50), ReadF(g.row[0] + 0x58), 12 + count, ReadF(last + 0x4C),
+                ReadF(last + 0x50));
+    }
+    return true;
+}
+}  // namespace
+
+
+extern "C" void Netplay_VrPageOnInit_8064a58c(CpuContext* ctx) {
+    const uint32_t page = ctx->gpr[3];
+    MKW_GUEST_NEXT(8064A58C)(ctx);
+    if (Netplay::WfcMenus()) MakeVrExtra(ctx, page);
+}
+REGISTER_NATIVE_WRAPPER_AS(0x8064A58C, Netplay_VrPageOnInit_8064a58c, "Netplay_VrPageOnInit_8064a58c");
+
+// Page::InitControlGroup(page, count): room for the 12 more bubbles (GlobeSearch::OnInit, 16) and
+// rows (Pages::VR::OnInit, 15).
+extern "C" void Netplay_MoreControls_8060245c(CpuContext* ctx) {
+    if (Netplay::WfcMenus()) {
+        if (ctx->lr == 0x80608344u && ctx->gpr[4] == kGlobeStockControls) ctx->gpr[4] += kGlobeExtra;
+        if (ctx->lr == 0x8064A620u && ctx->gpr[4] == kVrStockControls) ctx->gpr[4] += kVrExtra;
+    }
+    MKW_GUEST_NEXT(8060245C)(ctx);
+}
+REGISTER_NATIVE_WRAPPER_AS(0x8060245C, Netplay_MoreControls_8060245c, "Netplay_MoreControls_8060245c");
