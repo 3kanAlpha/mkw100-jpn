@@ -290,7 +290,27 @@ void Draw() {
         }
         ImGui::End();
     }
-    if (state.watching && state.resultsLeft < 0) {
+    if (state.catchingUp) {
+        // The watcher replays the race from its start to reach the racers: covered, so what shows
+        // first is the live race (play-test: the replay's countdown looked like joining at the start).
+        const ImGuiViewport* viewport = ImGui::GetMainViewport();
+        ImGui::SetNextWindowPos(viewport->Pos, ImGuiCond_Always);
+        ImGui::SetNextWindowSize(viewport->Size, ImGuiCond_Always);
+        ImGui::SetNextWindowBgAlpha(1.0f);
+        const ImGuiWindowFlags cover = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoSavedSettings |
+                                       ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav;
+        if (ImGui::Begin("###netplay-catching-up", nullptr, cover)) {
+            const char* line1 = "Joining the race in progress...";
+            char line2[96];
+            std::snprintf(line2, sizeof line2, "%d s to the live race", state.behindSeconds);
+            const ImVec2 size1 = ImGui::CalcTextSize(line1), size2 = ImGui::CalcTextSize(line2);
+            ImGui::SetCursorPos(ImVec2((viewport->Size.x - size1.x) * 0.5f, viewport->Size.y * 0.5f - size1.y));
+            ImGui::TextUnformatted(line1);
+            ImGui::SetCursorPos(ImVec2((viewport->Size.x - size2.x) * 0.5f, viewport->Size.y * 0.5f + size2.y * 0.5f));
+            ImGui::TextUnformatted(line2);
+        }
+        ImGui::End();
+    } else if (state.watching && state.resultsLeft < 0) {
         // A newcomer watching the room's race (it has no racer in it: the view is the host's racer).
         const ImGuiViewport* viewport = ImGui::GetMainViewport();
         ImGui::SetNextWindowPos(ImVec2(viewport->Pos.x + viewport->Size.x * 0.5f, viewport->Pos.y + viewport->Size.y * 0.06f),
@@ -303,7 +323,7 @@ void Draw() {
             if (state.catchingUp)
                 ImGui::Text("Fast-forwarding to the live race (no sound): %d s behind", state.behindSeconds);
             else
-                ImGui::TextUnformatted("Live: the host's view");
+                ImGui::TextUnformatted("Live. Left / right (D-pad or stick): switch racer");
         }
         ImGui::End();
     }

@@ -2071,6 +2071,79 @@ void NetplayWatchFast(bool fast, uint32_t frame, CpuContext* ctx) {
             seconds, seconds > 0 ? double(frame - g_watchFastFrom) / seconds : 0.0);
 }
 
+// A watcher in the game's own live view (sections 0x6A/0x6B, MKW100_NETPLAY_WATCH_SECTION) switches
+// the racer it follows as the stock live view does: Pages::RaceHUD::ChangeFocusedPlayer (0x80856B74,
+// the HUD's OnNext/OnPrevPlayerSwitch: next = 0, previous = 1 in r5), whose BeforeControlUpdate then
+// moves the camera (RaceCameraMgr::ChangeFocusedPlayer). The stock actions never fire here: holder 0
+// carries the watched host's inputs. So this reads the real controller (holder 0 before the host's
+// state goes in): D-pad (Input::State's trick: 3 left, 4 right) or the stick pushed left or right.
+}  // namespace
+extern "C" void Netplay_HudChangeFocus_80856b74(CpuContext* ctx);  // below
+namespace {
+constexpr uint32_t kNetplayLiveViewHudPage = 0x49;  // its race HUD page (live-a: activated in the race)
+void NetplayWatchSwitch(CpuContext* ctx, uint32_t holder) {
+    static int lastDirection = 0;
+    const NetplayState pad = NetplayReadState(holder);
+    const uint8_t trick = pad[14], stickX = pad[12];  // Input::State +0x12 trick, +0x10 quantised stick X (0..14)
+    int direction = trick == 4 || stickX >= 12 ? 1 : trick == 3 || stickX <= 2 ? -1 : 0;
+    // Test (MKW100_NETPLAY_TEST_WATCH_SWITCH=1): "next" every 10 s of the live race, for headless runs.
+    static const bool testSwitch = std::getenv("MKW100_NETPLAY_TEST_WATCH_SWITCH") != nullptr;
+    static uint32_t testFrames = 0;
+    ++testFrames;
+    if (testSwitch) direction = testFrames % 600 >= 300 && testFrames % 600 < 310 ? 1 : 0;  // not the scripted driver's stick
+    const bool pressed = direction != 0 && direction != lastDirection;
+    lastDirection = direction;
+    if (!pressed || (g_watchFast && !testSwitch)) return;
+    const uint32_t sectionMgr = Memory::Read32(kNetplaySectionMgr);
+    const uint32_t section = NetplayGuestRam(sectionMgr) ? Memory::Read32(sectionMgr) : 0;
+    if (!NetplayGuestRam(section)) return;
+    const uint32_t id = Memory::Read32(section);
+    if (id < 0x6A || id > 0x6F) return;
+    const uint32_t hud = Memory::Read32(section + 0x8 + kNetplayLiveViewHudPage * 4);
+    if (!NetplayGuestRam(hud)) return;
+    const CpuContext saved = *ctx;
+    ctx->gpr[3] = hud;
+    ctx->gpr[4] = 0;
+    ctx->gpr[5] = direction < 0 ? 1 : 0;
+    Netplay_HudChangeFocus_80856b74(ctx);
+    *ctx = saved;
+    const uint32_t driverMgr = Memory::Read32(0x809C2F38);  // DriverMgr::ChangeFocusedPlayer's (+0x1EC)
+    RT_LOGF("netplay", "watch: %s racer: the HUD follows racer %u (driver focus %u, camera switch pending %u)\n",
+            direction < 0 ? "previous" : "next", Memory::Read32(hud + 100),
+            NetplayGuestRam(driverMgr) ? unsigned(Memory::Read8(driverMgr + 0x1EC)) : 0xFFu, unsigned(Memory::Read8(hud + 104)));
+}
+
+// Pages::RaceHUD::ChangeFocusedPlayer (0x80856B74: r3 the HUD, r5 0 next / 1 previous), also called
+// by the live view HUD's BeforeControlUpdate once the followed racer finished. The stock one cycles
+// through every racer of the first 12; the stock live view has only humans, and following a CPU racer
+// (MKW100's low-detail karts) crashed in Audio::RaceMgr::Calc (live-f). For a watcher it cycles
+// through the race's humans who have not finished (all of them, past 12 too), as the stock one does:
+// the HUD's racer (+0x64), its camera switch request (+0x68) and DriverMgr's focus (+0x1EC).
+extern "C" void Netplay_HudChangeFocus_80856b74(CpuContext* ctx) {
+    if (!g_watching || g_netplayHumans == 0) { MKW_GUEST_NEXT(80856B74)(ctx); return; }
+    const uint32_t hud = ctx->gpr[3];
+    const int step = ctx->gpr[5] == 0 ? 1 : -1;
+    const uint32_t current = Memory::Read32(hud + 100);
+    const uint32_t raceinfo = Memory::Read32(kNetplayRaceinfoGlobal);
+    const uint32_t players = NetplayGuestRam(raceinfo) ? Memory::Read32(raceinfo + 0xC) : 0;
+    const auto finished = [&](uint32_t racer) {
+        const uint32_t player = NetplayGuestRam(players) ? Memory::Read32(players + racer * 4) : 0;
+        return NetplayGuestRam(player) && (Memory::Read32(player + 0x38) & 0x10) != 0;
+    };
+    const int humans = int(g_netplayHumans);
+    for (int i = 1; i <= humans; ++i) {
+        const uint32_t racer = uint32_t(((int(current) + step * i) % humans + humans) % humans);
+        if (racer == current) break;
+        if (!NetplayHumanRacer(racer) || finished(racer)) continue;
+        Memory::Write8(hud + 104, 1);
+        const uint32_t driverMgr = Memory::Read32(0x809C2F38);
+        if (NetplayGuestRam(driverMgr)) Memory::Write8(driverMgr + 0x1EC, uint8_t(racer));
+        Memory::Write32(hud + 100, racer);
+        break;
+    }
+}
+REGISTER_NATIVE_WRAPPER_AS(0x80856B74, Netplay_HudChangeFocus_80856b74, "Netplay_HudChangeFocus_80856b74");
+
 void NetplayWatchPace(CpuContext* ctx, uint32_t frame) {
     const uint32_t known = g_netplayComplete == UINT32_MAX ? frame : g_netplayComplete;
     const uint32_t ahead = known > frame ? known - frame : 0;
@@ -2120,6 +2193,7 @@ extern "C" void Netplay_InputManagerUpdate_805238f0(CpuContext* ctx) {
         NetplayTestHang(frame);
         NetplayResolve(frame);
         if (g_watching) NetplayWatchPace(ctx, frame);
+        if (g_watching) NetplayWatchSwitch(ctx, holder);
         if (g_netplayRelay && frame % kNetplayCheckFrames == 0) NetplaySendCheck(frame);
     }
     // Holder 0 is the one real local racer's (Netplay::LocalRacer: this client's own, or racer 0).
@@ -2196,6 +2270,28 @@ extern "C" void Netplay_RaceCameraInit_805a2034(CpuContext* ctx) {
     RT_LOGF("netplay", "camera: follows own racer %u as a player's camera\n", g_netplaySlot);
 }
 REGISTER_NATIVE_WRAPPER_AS(0x805A2034, Netplay_RaceCameraInit_805a2034, "Netplay_RaceCameraInit_805a2034");
+
+// Item::ObjKumo's camera effect (0x807B09F0, called by ObjKumo::Update when the Thunder Cloud strikes):
+// it calls the race camera manager's (0x809C19B8) per-screen object at +0x18 through its vtable +0x8.
+// In the live view section (a watcher's race, BootRace::RaceSection) that entry is empty and the call
+// went to address 0 (live-b: crashed at race frame ~6000). The effect is the camera's only (the race
+// agrees without it), so a watcher skips it when there is nothing to call.
+extern "C" void Netplay_KumoCameraEffect_807b09f0(CpuContext* ctx) {
+    if (g_watching) {
+        const uint32_t mgr = Memory::Read32(0x809C19B8);
+        const uint32_t list = NetplayGuestRam(mgr) ? Memory::Read32(mgr + 0x18) : 0;
+        const uint32_t object = NetplayGuestRam(list) ? Memory::Read32(list) : 0;
+        const uint32_t vtable = NetplayGuestRam(object) ? Memory::Read32(object) : 0;
+        if (!NetplayGuestRam(vtable) || Memory::Read32(vtable + 0x8) == 0) {
+            static bool logged = false;
+            if (!logged) RT_LOGF("netplay", "watch: the live view's camera has no Thunder Cloud effect; skipped\n");
+            logged = true;
+            return;
+        }
+    }
+    MKW_GUEST_NEXT(807B09F0)(ctx);
+}
+REGISTER_NATIVE_WRAPPER_AS(0x807B09F0, Netplay_KumoCameraEffect_807b09f0, "Netplay_KumoCameraEffect_807b09f0");
 
 // Diagnostic (MKW100_NETPLAY_CAMERA_LOG=1): every 300 race frames, the race camera manager's state.
 void NetplayCameraLog(uint32_t frame) {

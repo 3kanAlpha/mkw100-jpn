@@ -139,13 +139,14 @@ bool g_autoDriven = false;
 uint32_t g_locals = 1;
 constexpr uint32_t kMaxLocals = 8;
 uint32_t RaceSection() {
-    // Experiment (MKW100_NETPLAY_WATCH_SECTION=0x6A): a netplay watcher's race in another section,
-    // e.g. the game's own live view (sections 0x6A/0x6B VS, 0x6E/0x6F battle: GlobeSearch::PrepareLiveView).
-    static const uint32_t watchSection = [] {
+    // A netplay watcher's race runs in the game's own live view (sections 0x6A VS, 0x6E battle:
+    // GlobeSearch::PrepareLiveView's), with its own simulation (docs/mkw100/netplay.md, "Watching a
+    // race"). MKW100_NETPLAY_WATCH_SECTION=N: section N instead (0: the race's usual section).
+    static const int watchSection = [] {
         const char* value = std::getenv("MKW100_NETPLAY_WATCH_SECTION");
-        return value ? uint32_t(std::strtoul(value, nullptr, 0)) : 0u;
+        return value ? int(std::strtoul(value, nullptr, 0)) : -1;
     }();
-    if (watchSection && Netplay::Watching()) return watchSection;
+    if (watchSection != 0 && Netplay::Watching()) return watchSection > 0 ? uint32_t(watchSection) : g_battle ? 0x6Eu : 0x6Au;
     // Netplay's own view: one screen, whatever the number of humans (see InitScreens below).
     const uint32_t extra = Netplay::OwnView() ? 0 : std::min<uint32_t>(g_locals, 4) - 1;
     return g_battle ? kSectionP1Battle + extra : g_gp ? kSectionP1Gp : g_teams ? kSectionP1TeamVs + extra : kSectionP1Vs + extra;

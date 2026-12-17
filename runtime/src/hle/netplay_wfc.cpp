@@ -672,8 +672,9 @@ void RaceRoomFrame(CpuContext* ctx, uint32_t section) {
         Memory::Write32(roomHandler + kRoomRecvPackets + group.hostAid * 4, 1u << 24 | (Netplay::WfcFriendMode() & 0xFF) << 8 | 0x7Fu);
     }
     // A newcomer waiting on its search page while the room races watches the race (Netplay::WfcWatch;
-    // MKW100_NETPLAY_NO_WATCH=1: not). The race room refuses while no race runs, so it asks again
-    // every few seconds. Not yet in friend rooms (MKW100_NETPLAY_FRIEND_WATCH=1 for tests): after the
+    // MKW100_NETPLAY_NO_WATCH=1: not), after 8 s there so the globe shows the room's bubbles first
+    // (play-test: after 3 s it went straight to the race). The race room refuses while no race runs,
+    // so it asks again every few seconds. Not yet in friend rooms (MKW100_NETPLAY_FRIEND_WATCH=1 for tests): after the
     // race the watcher's friend room pages (section 0x56) stay on FriendRoomWaiting (page 0x9B) while
     // the room is at its vote, so it never got the room's Start (watch-fr-c, watch-fr-d: the host's
     // vote waited for it until the room timed out). A friend room's newcomer waits on its room page.
@@ -688,7 +689,7 @@ void RaceRoomFrame(CpuContext* ctx, uint32_t section) {
         else if (onPageSince == std::chrono::steady_clock::time_point{}) onPageSince = now;
         if (!noWatch && onPage && !linked && members >= 2 && group.myAid != group.hostAid && !NetplayLobby::Suspended() &&
             !group.hostAddress.empty() && group.hostRoomPort != 0 && !Netplay::PanelSnapshot().inRoom &&
-            now - onPageSince > std::chrono::seconds(3) && now - lastAsk > std::chrono::seconds(5)) {
+            now - onPageSince > std::chrono::seconds(8) && now - lastAsk > std::chrono::seconds(5)) {
             lastAsk = now;
             Netplay::WfcWatch(group.hostAddress + ":" + std::to_string(group.hostRoomPort), RoomName(ctx), friendRoom);
         }

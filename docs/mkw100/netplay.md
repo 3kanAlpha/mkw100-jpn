@@ -577,7 +577,22 @@ friend room's page) until the race was over. Now it watches the race:
   `MKW100_NETPLAY_WATCH_SECTION=0x6A` (experiment, BootRace::RaceSection). live-a: the watcher's race in
   section 0x6A (pages 0x93, then 0x49 in the race, 0x48 after) agreed with the racers' at every check
   to race frame 13200, caught up at 119 frames/s, and its results asked for the vote (0x58) themselves.
-  Not seen in a window yet (its HUD and whether its camera switches between racers).
+  Play-test 17.12: the live view showed, but no button switched racers, the replay's countdown
+  showed first and the globe's bubbles were skipped. Now (the default for every watcher; 0 in the
+  variable: the race's usual section):
+  - **Switching racers**: the stock actions never fire (holder 0 carries the host's inputs), so the
+    real controller's D-pad left/right (Input::State's trick 3/4) or stick pushed left/right calls
+    `Pages::RaceHUD::ChangeFocusedPlayer` (0x80856B74) on the live view HUD (page 0x49); its
+    BeforeControlUpdate moves the camera. A watcher's ChangeFocusedPlayer cycles through the race's
+    humans who have not finished (the stock one: every racer of the first 12); following a CPU racer
+    crashed in `Audio::RaceMgr::Calc` (live-f). live-g: racers 0 and 1 every 10 s
+    (`MKW100_NETPLAY_TEST_WATCH_SWITCH=1`), the race agreed, race 2 raced.
+  - **The Thunder Cloud**: `Item::ObjKumo`'s camera effect (0x807B09F0) calls the race camera
+    manager's per-screen object at +0x18 through vtable +0x8, empty in the live view: crashed
+    (live-b). A watcher skips it when empty (live-c, live-d: skipped, races agreed).
+  - **The catch-up is covered**: a full-screen "Joining the race in progress... N s to the live race"
+    (netplay_panel.cpp) while it replays, so the first race picture is the live one.
+  - **The globe's bubbles**: the watcher asks after 8 s on the globe page (was 3 s).
 - **Not in friend rooms yet** (`MKW100_NETPLAY_FRIEND_WATCH=1` turns it on for tests): after the
   watched race the watcher's friend room pages (section 0x56) stay on `FriendRoomWaiting` (page 0x9B)
   while the room is at its vote (racers coming back after a GP pass it at once), so the Start never
