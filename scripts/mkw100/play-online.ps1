@@ -2,6 +2,8 @@
 # players through an online server: Host-OnlineServer.cmd on the host's PC, or one on a cloud server
 # (docs/mkw100/netplay-server.md). Play-Online.cmd starts it. It asks for the server's address once
 # and remembers it (in the stage's UserData\online-server.txt); press Enter to keep it next time.
+# Each run's log goes to the stage's UserData\logs (online-<time>.stderr.txt: what the online code
+# did; .stdout.txt: race results). The newest 20 runs stay; send the one of a test that went wrong.
 param(
     [string]$Server,       # HOST or HOST:PORT (default port 7200); asks when left out
     [string]$Stage = 'play'
@@ -34,5 +36,16 @@ Set-Content -LiteralPath $saved -Value $Server -Encoding ascii
 
 $env:MKW100_NETPLAY_WFC = '1'          # the WFC button leads to the game's online pages
 $env:MKW100_NETPLAY_LOBBY = $Server    # where those pages find other players
-Start-Process -FilePath $game -WorkingDirectory $stageDir
+$logs = Join-Path $stageDir 'UserData\logs'
+New-Item -ItemType Directory -Force $logs | Out-Null
+# Older runs' logs past the newest 20 go (only this script's own online-*.txt files).
+$runs = @(Get-ChildItem -LiteralPath $logs -Filter 'online-*.stderr.txt' | Sort-Object LastWriteTime -Descending)
+foreach ($old in ($runs | Select-Object -Skip 19)) {
+    $base = $old.FullName -replace '\.stderr\.txt$', ''
+    Remove-Item -LiteralPath $old.FullName, "$base.stdout.txt" -ErrorAction SilentlyContinue
+}
+$log = Join-Path $logs ('online-' + (Get-Date -Format 'yyyy-MM-dd_HH-mm-ss'))
+Start-Process -FilePath $game -WorkingDirectory $stageDir `
+    -RedirectStandardError "$log.stderr.txt" -RedirectStandardOutput "$log.stdout.txt"
 Write-Host "MKW100 started. In the main menu: Nintendo WFC, then Worldwide (server $Server)."
+Write-Host "This run's log: $log.stderr.txt"

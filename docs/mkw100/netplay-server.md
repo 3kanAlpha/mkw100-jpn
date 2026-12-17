@@ -51,7 +51,26 @@ upload while it races, so a usual home connection carries one or two rooms.
    remembers the address. In the game: Nintendo WFC, then Worldwide.
 
 `Play-Online.cmd` sets `MKW100_NETPLAY_WFC=1` (the WFC button opens the game's online pages) and
-`MKW100_NETPLAY_LOBBY=HOST:7200` for the game it starts (`scripts/mkw100/play-online.ps1`).
+`MKW100_NETPLAY_LOBBY=HOST:7200` for the game it starts (`scripts/mkw100/play-online.ps1`). Each run's
+log goes to `play\UserData\logs\online-<date_time>.stderr.txt` (the newest 20 runs stay); after a
+test that went wrong, send that file and the server's log.
+
+### Input delay (automatic)
+
+A race frame runs once every racer's input for it has arrived, and that input travels from each
+game to the server and on to the others. The server measures each game's round trip about once a
+second and, when a race starts, raises its input delay (4 race frames, 67 ms, at least) so that the
+two farthest players' input still arrives in time; at most 12 frames (200 ms) unless
+`Host-OnlineServer.cmd -MaxDelay N` says otherwise (`-MaxDelay 0`: always 4). The server's log shows
+each race's round trips and delay. A higher delay keeps the race smooth; the controls then answer
+that much later.
+
+### Newcomers (watching, on by default)
+
+A player who comes to a room while it races watches that race in the game's live view (switch
+racers with left / right), then joins the next one. `Host-OnlineServer.cmd -NoWatching` (the
+server's `--no-watching`) makes them wait on the search or room page instead. The in-game panel's
+"Host a room" tab has the same choice.
 
 ### Slow players (host option, off by default)
 
