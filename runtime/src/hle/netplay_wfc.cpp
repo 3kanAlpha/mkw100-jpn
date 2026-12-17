@@ -839,7 +839,8 @@ void RaceRoomFrame(CpuContext* ctx, uint32_t section) {
 // VS rules page's Racers row and F10 > Local VS edit too, which the host's Start takes
 // (FriendRoomRacers). The page's roster has 12 places (this game's view of the room, see
 // netplay_lobby.cpp); a room of more players shows its whole count there too, for every game
-// ("Players: 37   Racers: 40  (L / R)" for the host, "Players: 37 (12 on this page)" else).
+// ("Players: 37   Racers: 40  (L / R)" for the host, "Players: 37" else; the bubbles show 12, a
+// second row 12 more, and past 24 that row takes turns).
 constexpr uint32_t kFriendRoomHelp = 0xC40;
 constexpr uint32_t kRoomPageStockHelp = 4370;  // the page's first help text (OnActivate)
 constexpr uint32_t kRacersLabelSlot = 31;     // CustomMessages::LabelBmg
@@ -879,7 +880,7 @@ std::string RoomHelpText() {
         const std::string racers = "Racers: " + std::to_string(RoomRacers()) + "  (L / R)";
         return past12 ? "Players: " + std::to_string(players) + "   " + racers : racers;
     }
-    return past12 ? "Players: " + std::to_string(players) + "  (" + std::to_string(NetplayLobby::kMaxAids) + " on this page)" : "";
+    return past12 ? "Players: " + std::to_string(players) : "";
 }
 
 // The room page of the current section (pages are made with their section), or 0.
@@ -968,16 +969,28 @@ void RoomRacersFrame(CpuContext* ctx, uint32_t page) {
 // bubbles: here they show the room's players past this game's view (NetplayLobby::Others, each
 // one's Mii from its game through the lobby), in a second row below the first. The manager's own
 // list and its count stay as they are.
+//
+// Past 24 (a friend room holds up to 100; Others has 12) the second row takes turns: every 3 s it
+// shows the next 12 of the players past this game's view, which the game asks the lobby for half a
+// second before (NetplayLobby::AskOthers), then the first 12 again. Each turn's bubbles join again
+// (their join animation). An older lobby answers no question: the row keeps the first 12.
 constexpr uint32_t kRoomMgrBubbles = 0x1C8, kBubbleSize = 0x1A0, kRoomMgrMiiGroup = 0x2A44;
 constexpr uint32_t kMiiGroupCount = 0x28;  // MiiGroup: miiCount
 constexpr uint32_t kBubbleIndex = 0x190, kBubblePane = 0x194;  // FriendMatchingPlayer: id * 2 + guest; all_null
 constexpr uint32_t kPaneY = 0x30;                                 // lyt::Pane: translation y
 constexpr float kSecondRowY = 80.0f;                              // the first row is at 140
+constexpr uint32_t kRoomTurnFrames = 180, kRoomAskFrames = 30;  // a turn; asked this long before it
 struct RoomOthers {
     uint32_t manager = 0;  // the page these bubbles are on (0: none shown)
     uint32_t count = 0;    // bubbles shown (others 0..count-1)
     std::array<std::array<uint8_t, NetplayLobby::kMiiBytes>, NetplayLobby::kMaxOthers> mii{};
     std::array<bool, NetplayLobby::kMaxOthers> hasMii{};
+    uint32_t turn = 0;    // past 24: which 12 the row shows (0: Others, n: from n * 12 on)
+    uint32_t frames = 0;  // into this turn
+    bool asked = false;   // the next turn's 12, from the lobby
+    std::vector<NetplayLobby::Other> turnOthers;  // turn > 0: its 12, as the lobby sent them
+    uint32_t turnsLogged = 0;  // the log names the first few turns of each room size
+    uint32_t pastLogged = 0;
 };
 RoomOthers g_roomOthers;
 
@@ -1025,11 +1038,61 @@ void LoadOtherMii(CpuContext* ctx, uint32_t manager, uint32_t other, const Netpl
 // After the manager's AfterControlUpdate: the second row follows NetplayLobby::Others.
 void RoomOthersFrame(CpuContext* ctx, uint32_t manager) {
     if (g_roomOthers.manager != manager) g_roomOthers = RoomOthers{manager};
-    const auto& others = NetplayLobby::Others();
-    const uint32_t miiCount = Memory::Read32(manager + kRoomMgrMiiGroup + kMiiGroupCount);
-    uint32_t want = InFriendRoom() ? uint32_t(std::min<size_t>(others.size(), NetplayLobby::kMaxOthers)) : 0;
-    while (want > 0 && (want - 1) * 2 + 1 >= miiCount) --want;
     RoomOthers& shown = g_roomOthers;
+    const bool inRoom = InFriendRoom();
+    const uint32_t past = inRoom ? uint32_t(NetplayLobby::Others().size() + NetplayLobby::Beyond().size()) : 0;
+    const uint32_t turns = past > NetplayLobby::kMaxOthers ? (past + NetplayLobby::kMaxOthers - 1) / NetplayLobby::kMaxOthers : 1;
+    bool turned = false;
+    if (past != shown.pastLogged) {
+        shown.pastLogged = past;
+        shown.turnsLogged = 0;
+    }
+    if (turns > 1) {
+        const uint32_t next = (shown.turn + 1) % turns;
+        ++shown.frames;
+        if (next != 0 && !shown.asked && shown.frames >= kRoomTurnFrames - kRoomAskFrames) {
+            NetplayLobby::AskOthers(next * NetplayLobby::kMaxOthers);
+            shown.asked = true;
+        }
+        if (shown.frames >= kRoomTurnFrames) {
+            const NetplayLobby::OthersPage& page = NetplayLobby::LastOthersPage();
+            const bool ready = next == 0 || (page.received && page.first == next * NetplayLobby::kMaxOthers && !page.others.empty());
+            const uint32_t turn = ready ? next : 0;
+            if (turn != 0) shown.turnOthers = page.others;
+            turned = turn != shown.turn || turn != 0;
+            if (turned && shown.turnsLogged < 4) {
+                ++shown.turnsLogged;
+                const uint32_t from = turn * NetplayLobby::kMaxOthers;
+                const size_t n = turn != 0 ? shown.turnOthers.size() : std::min<size_t>(NetplayLobby::Others().size(), NetplayLobby::kMaxOthers);
+                RT_LOGF("netplay", "wfc: the friend room's second row: players %u-%u of the %u past this game's view%s\n", from + 1,
+                        unsigned(from + n), past, next != 0 && !ready ? " (the lobby sent no more: back to the first)" : "");
+            }
+            shown.turn = turn;
+            shown.frames = 0;
+            shown.asked = false;
+        }
+    } else if (shown.turn != 0) {
+        shown.turn = 0;
+        shown.frames = 0;
+        shown.asked = false;
+        turned = true;
+    }
+    const auto& others = shown.turn != 0 ? shown.turnOthers : NetplayLobby::Others();
+    const uint32_t miiCount = Memory::Read32(manager + kRoomMgrMiiGroup + kMiiGroupCount);
+    uint32_t want = inRoom ? uint32_t(std::min<size_t>(others.size(), NetplayLobby::kMaxOthers)) : 0;
+    while (want > 0 && (want - 1) * 2 + 1 >= miiCount) --want;
+    if (turned) {
+        // A new turn: every bubble of the row joins again with its new Mii.
+        for (uint32_t k = want; k < shown.count; ++k) CallBubble(ctx, 0x805D99F8u, GuestBubble(manager, k));
+        for (uint32_t k = 0; k < want; ++k) {
+            LoadOtherMii(ctx, manager, k, others[k]);
+            shown.mii[k] = others[k].mii;
+            shown.hasMii[k] = others[k].hasMii;
+            CallBubble(ctx, 0x805D987Cu, GuestBubble(manager, k), k, want);
+        }
+        shown.count = want;
+        return;
+    }
     // Leaving: the last ones (the lobby's list keeps its order, so the row shrinks from its end).
     for (uint32_t k = want; k < shown.count; ++k) {
         CallBubble(ctx, 0x805D99F8u, GuestBubble(manager, k));

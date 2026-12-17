@@ -132,6 +132,17 @@ struct Vote {
     int8_t course = -1;  // -1: random
 };
 const std::vector<Vote>& Beyond();
+// Past 24 (Others holds 12): the next of the others, as the friend room page's turns show them. Ask
+// for the 12 from `first` (an index past this game's view, as Others counts them: Others is 0-11);
+// the lobby's answer is the newest OthersPage (an older lobby answers none). The game thread.
+struct OthersPage {
+    bool received = false;
+    uint32_t first = 0;   // the index of others[0] among the players past this game's view
+    uint32_t total = 0;   // the players past this game's view
+    std::vector<Other> others;
+};
+void AskOthers(uint32_t first);
+const OthersPage& LastOthersPage();
 
 // The served lobby keeps its profile id bindings in this file (before Serve; none: in memory only).
 void SetFriendKeysFile(const std::string& path);

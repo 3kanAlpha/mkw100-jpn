@@ -27,6 +27,10 @@
 //                            kMaxOthers), each one's VR, Mii and course vote, with every Group; for
 //                            the friend room's second row of Mii bubbles and the vote page. A game of
 //                            an older build ignores it
+//   OthersAsk client -> lobby a byte: first. The game asks for the 12 others from index `first` (past
+//                            24: the friend room's second row takes turns; 17.12.2026)
+//   OthersPage lobby -> client OthersBody whose pad[0] is first and pad[1] the others' count: those
+//                            12 (an older lobby ignores the question)
 
 #include "netplay_lobby.h"
 
@@ -71,7 +75,7 @@ constexpr size_t kLobbyNameBytes = 16;
 
 enum class LobbyKind : uint8_t {
     Search = 1, Group = 2, Packet = 3, Leave = 4, Suspend = 5, Ping = 6, Refuse = 7, Presence = 8, Friends = 9,
-    FriendMii = 10, Others = 11
+    FriendMii = 10, Others = 11, OthersAsk = 12, OthersPage = 13
 };
 
 struct LobbyHeader {
@@ -399,6 +403,11 @@ private:
                 group->suspended = header.flags != 0;
                 RT_LOGF("netplay", "lobby: group %u %s\n", group->id, group->suspended ? "takes no new players" : "is open again");
                 SendGroup(*group);  // its members' pages follow it (a newcomer's search page goes on to the vote)
+            }
+            return;
+        case LobbyKind::OthersAsk:
+            if (known && bodySize >= 1 && group->Game(member) && !group->members[member]->tool) {
+                SendOthersPage(*group, member, body[0]);
             }
             return;
         case LobbyKind::Presence:
@@ -773,19 +782,13 @@ private:
         }
     }
 
-    // The members game `to`'s view has no room for (see "Others" above).
-    void SendOthers(const LobbyGroup& group, uint8_t to) {
-        const Member& m = *group.members[to];
-        const uint8_t templateMember = group.Template();
-        OthersBody body;
-        for (size_t j = 0; j < group.members.size() && body.count < NetplayLobby::kMaxOthers; ++j) {
-            if (j == to || !(group.Game(j) || group.Puppet(j)) || m.AidOf(uint8_t(j)) != kNoAid) continue;
-            const Member* source = group.members[j].get();
-            const bool puppet = source->puppet;
-            if (puppet) source = templateMember != kNoMember ? group.members[templateMember].get() : nullptr;
-            OtherEntry& entry = body.entries[body.count++];
-            entry.defaultMii = uint8_t(j % NetplayLobby::kDefaultMiis);
-            if (!source) continue;
+    // Member j as an entry of game `to`'s Others (or OthersPage).
+    static void FillOther(const LobbyGroup& group, size_t j, uint8_t templateMember, OtherEntry& entry) {
+        const Member* source = group.members[j].get();
+        const bool puppet = source->puppet;
+        if (puppet) source = templateMember != kNoMember ? group.members[templateMember].get() : nullptr;
+        entry.defaultMii = uint8_t(j % NetplayLobby::kDefaultMiis);
+        if (!source) return;
             entry.vr = source->vr;
             entry.voted = source->voted ? 1 : 0;
             entry.course = source->course;
@@ -801,9 +804,41 @@ private:
                 }();
                 if (delay > 0 && Clock::now() - source->votedAt < std::chrono::seconds(delay)) entry.voted = 0;
             }
-            // A puppet shows a default Mii of its own (with the template's they all looked the same).
-            entry.hasMii = source->hasMii && !puppet ? 1 : 0;
-            if (entry.hasMii) std::memcpy(entry.mii, source->mii.data(), sizeof(entry.mii));
+        // A puppet shows a default Mii of its own (with the template's they all looked the same).
+        entry.hasMii = source->hasMii && !puppet ? 1 : 0;
+        if (entry.hasMii) std::memcpy(entry.mii, source->mii.data(), sizeof(entry.mii));
+    }
+
+    // Is member j among the members game `to`'s view has no room for?
+    static bool PastView(const LobbyGroup& group, const Member& m, size_t j, uint8_t to) {
+        return j != to && (group.Game(j) || group.Puppet(j)) && m.AidOf(uint8_t(j)) == kNoAid;
+    }
+
+    // The 12 of them from `first` (OthersAsk): the friend room page's turns past 24.
+    void SendOthersPage(const LobbyGroup& group, uint8_t to, uint8_t first) {
+        const Member& m = *group.members[to];
+        const uint8_t templateMember = group.Template();
+        OthersBody body;
+        uint32_t seen = 0;
+        for (size_t j = 0; j < group.members.size(); ++j) {
+            if (!PastView(group, m, j, to)) continue;
+            if (seen++ < first || body.count >= NetplayLobby::kMaxOthers) continue;
+            FillOther(group, j, templateMember, body.entries[body.count++]);
+        }
+        body.pad[0] = first;
+        body.pad[1] = uint8_t(std::min<uint32_t>(seen, 255));
+        const auto out = Datagram(LobbyKind::OthersPage, kNoAid, 0, &body, 4 + sizeof(OtherEntry) * body.count);
+        SendTo(socket_, out.data(), out.size(), m.address);
+    }
+
+    // The members game `to`'s view has no room for (see "Others" above).
+    void SendOthers(const LobbyGroup& group, uint8_t to) {
+        const Member& m = *group.members[to];
+        const uint8_t templateMember = group.Template();
+        OthersBody body;
+        for (size_t j = 0; j < group.members.size() && body.count < NetplayLobby::kMaxOthers; ++j) {
+            if (!PastView(group, m, j, to)) continue;
+            FillOther(group, j, templateMember, body.entries[body.count++]);
         }
         // Past those, only the votes (a byte count, then voted and course for each): an older game
         // reads no further than the entries.
@@ -899,6 +934,7 @@ struct ClientState {
     NetplayLobby::Group group;
     std::vector<NetplayLobby::Other> others;  // the lobby's newest Others
     std::vector<NetplayLobby::Vote> beyond;  // and the votes past them
+    NetplayLobby::OthersPage page;           // the newest OthersPage
     Clock::time_point lastSent{};
     bool voted = false;  // SetVote: this game's course vote, with each ping
     int8_t course = -1;
@@ -1005,6 +1041,7 @@ void Search(const std::string& host, uint16_t port, Mode mode, uint8_t localPlay
     g_client.refused = false;
     std::strncpy(g_client.search.name, name.c_str(), kLobbyNameBytes - 1);
     g_client.group = Group{};
+    g_client.page = OthersPage{};
     g_client.active = true;
     g_client.suspended = false;
     g_client.groupSuspended = false;
@@ -1025,6 +1062,7 @@ void Leave() {
     g_client.group = Group{};
     g_client.others.clear();
     g_client.beyond.clear();
+    g_client.page = OthersPage{};
     RT_LOGF("netplay", "lobby: left\n");
 }
 
@@ -1120,6 +1158,25 @@ void Poll(std::vector<Packet>& received) {
                 g_client.others[i].course = body.entries[i].course;
                 std::memcpy(g_client.others[i].mii.data(), body.entries[i].mii, kMiiBytes);
             }
+        } else if (header.kind == LobbyKind::OthersPage && size >= int(sizeof(header) + 4)) {
+            OthersBody body;
+            std::memcpy(&body, buffer + sizeof(header), std::min<size_t>(sizeof(body), size_t(size) - sizeof(header)));
+            const uint32_t count = std::min<uint32_t>({body.count, kMaxOthers,
+                                                       uint32_t((size_t(size) - sizeof(header) - 4) / sizeof(OtherEntry))});
+            OthersPage& page = g_client.page;
+            page.received = true;
+            page.first = body.pad[0];
+            page.total = body.pad[1];
+            page.others.resize(count);
+            for (uint32_t i = 0; i < count; ++i) {
+                Other& other = page.others[i];
+                other.vr = body.entries[i].vr;
+                other.hasMii = body.entries[i].hasMii != 0;
+                other.defaultMii = uint8_t(body.entries[i].defaultMii % kDefaultMiis);
+                other.voted = body.entries[i].voted != 0;
+                other.course = body.entries[i].course;
+                std::memcpy(other.mii.data(), body.entries[i].mii, kMiiBytes);
+            }
         } else if (header.kind == LobbyKind::Packet && header.aid < kMaxAids) {
             received.push_back(Packet{header.aid, std::vector<uint8_t>(buffer + sizeof(header), buffer + size)});
         } else if (header.kind == LobbyKind::Refuse) {
@@ -1142,6 +1199,19 @@ const std::vector<Vote>& Beyond() {
 const std::vector<Other>& Others() {
     static const std::vector<Other> none;
     return g_client.active && g_client.group.id != 0 ? g_client.others : none;
+}
+
+void AskOthers(uint32_t first) {
+    if (!g_client.active || g_client.group.id == 0 || first > 255) return;
+    const uint8_t body[4] = {uint8_t(first), 0, 0, 0};
+    std::vector<uint8_t> out = Datagram<SearchBody>(LobbyKind::OthersAsk, kNoAid, 0, nullptr);
+    out.insert(out.end(), body, body + sizeof(body));
+    SendToLobby(out);
+}
+
+const OthersPage& LastOthersPage() {
+    static const OthersPage none;
+    return g_client.active && g_client.group.id != 0 ? g_client.page : none;
 }
 
 void SetFriendKeysFile(const std::string& path) { g_friendKeysFile = path; }

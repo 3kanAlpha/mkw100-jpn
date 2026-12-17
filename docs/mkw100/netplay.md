@@ -1166,6 +1166,16 @@ Steps, each with a headless test and a play-test:
      24, so one PC can fill both rows. Test bub-b (f3.ps1 -Fakes 22 -Show, 24 players): the host's
      page 12 + a second row of 12, the joiner's 2 + 12; the race of 100 agrees. Headless only; how
      the second row looks is still to be play-tested.
+   - **Past 24, the second row takes turns (17.12.2026, `netplay_wfc.cpp`, `netplay_lobby.cpp`):**
+     Others hold 12, so players 25-100 had no bubble. Every 3 s the row now shows the next 12 of the
+     players past this game's view, then the first 12 again; each turn's bubbles join again (their
+     join animation). Half a second before a turn the game asks the lobby for those 12 (OthersAsk,
+     a byte: the first index), and the lobby answers with an OthersPage (an Others body whose pad
+     bytes are the first index and the count past the view). An older lobby ignores the question,
+     and the row keeps the first 12. The joiner's help bar now reads "Players: 42" (the "12 on
+     this page" no longer held). Test room40-b (f3: 2 games, 40 fakes `--show`): the joiner (2 in
+     its view) turns through 13-24, 25-36, 37-40 of 40, the host (12 in its view) through 13-24,
+     25-30 of 30. Headless only.
    - **Players past 12 on the globe and the VR page (09.12.2026, `netplay_wfc.cpp`):** the Worldwide
      globe (Pages::GlobeSearch 0x8F: 12 RandomMatchingPlayer bubbles on a circle) and the VR page
      (page 0x91: 12 rows) have no room for more, so the players past 12 (the same Others message)
