@@ -1541,6 +1541,10 @@ void NetplayPublishPanel() {
     state.roomOpen = state.welcomed && g_room.roomRace != 0 && g_room.roomRace != g_room.playedRace;
     state.starting = state.inRoom && (g_room.sendStart || g_room.started);
     state.wfc = state.inRoom && g_wfcRoom;
+    state.watching = g_watching && g_menuRace;
+    state.catchingUp = state.watching && g_watchFast;
+    if (state.watching && g_netplayComplete != UINT32_MAX && g_netplayLastFrame != UINT32_MAX && g_netplayComplete > g_netplayLastFrame)
+        state.behindSeconds = int((g_netplayComplete - g_netplayLastFrame + 59) / 60);
     state.slot = g_netplaySlot;
     state.capacity = g_room.capacity;
     if (state.inRoom) {

@@ -104,6 +104,9 @@ struct PanelState {
     bool starting = false;  // the host started; the race begins shortly
     bool wfc = false;       // the online pages' race room: the game's own pages show it, not the panel
     int resultsLeft = -1;   // the race is over: seconds left on its results pages (-1: not there)
+    bool watching = false;  // this game watches the room's race (a newcomer mid-race): no racer of its own
+    bool catchingUp = false;  // watching, and still running the race's frames fast to reach the racers
+    int behindSeconds = 0;    // watching: how far behind the racers (race frames / 60)
     uint32_t slot = 0;
     uint32_t capacity = 0;
     std::string address;    // the host's address (joined), or the port (hosting)

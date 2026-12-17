@@ -561,6 +561,10 @@ friend room's page) until the race was over. Now it watches the race:
   when the room closed and raced race 2 as slot 2 (3 races agree). watch-ww-a found the lockstep
   pacing problem. With the half-rate rendering a friend room watcher caught up at 152 frames/s
   (watch-fr-d: 5601 frames in 36.8 s).
+- **On screen**: a banner at the top (netplay_panel.cpp, `PanelState::watching`) says the game is
+  watching and joins the next race, and while it catches up how many seconds behind the racers it
+  is (play-test menu-1217-135618 found the watch with no banner looked like racing as Mario with no
+  sound: the view is the host bot's racer).
 - **Not in friend rooms yet** (`MKW100_NETPLAY_FRIEND_WATCH=1` turns it on for tests): after the
   watched race the watcher's friend room pages (section 0x56) stay on `FriendRoomWaiting` (page 0x9B)
   while the room is at its vote (racers coming back after a GP pass it at once), so the Start never

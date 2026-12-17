@@ -290,6 +290,23 @@ void Draw() {
         }
         ImGui::End();
     }
+    if (state.watching && state.resultsLeft < 0) {
+        // A newcomer watching the room's race (it has no racer in it: the view is the host's racer).
+        const ImGuiViewport* viewport = ImGui::GetMainViewport();
+        ImGui::SetNextWindowPos(ImVec2(viewport->Pos.x + viewport->Size.x * 0.5f, viewport->Pos.y + viewport->Size.y * 0.06f),
+                                ImGuiCond_Always, ImVec2(0.5f, 0.0f));
+        ImGui::SetNextWindowBgAlpha(0.75f);
+        const ImGuiWindowFlags overlay = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_AlwaysAutoResize |
+                                         ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav;
+        if (ImGui::Begin("###netplay-watching", nullptr, overlay)) {
+            ImGui::TextUnformatted("WATCHING - the room is racing. You join the next race.");
+            if (state.catchingUp)
+                ImGui::Text("Fast-forwarding to the live race (no sound): %d s behind", state.behindSeconds);
+            else
+                ImGui::TextUnformatted("Live: the host's view");
+        }
+        ImGui::End();
+    }
     if (!g_visible) return;
     LoadChoices();
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
