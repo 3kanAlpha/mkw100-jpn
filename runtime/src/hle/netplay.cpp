@@ -515,7 +515,7 @@ void NetplayReceiveAll() {
                                   g_netplayDropFrom[slot] == UINT32_MAX;
                 g_netplayDropFrom[slot] = from;
                 if (slot == g_netplaySlot) {
-                    RT_LOGF("netplay", "the host dropped this game from race frame %u (its input stopped for too long); "
+                    RT_LOGF("netplay", "the host dropped this game from race frame %u (its input stopped, or it held the race back); "
                             "its racer gets no input from there, as on every other game\n", from);
                 } else {
                     RT_LOGF("netplay", "the host dropped slot %u from race frame %u (its input stopped); its racer gets no input from there\n",
@@ -790,6 +790,25 @@ void NetplayTestHang(uint32_t frame) {
     RT_LOGF("netplay", "test: this game hangs at race frame %u for %u s\n", frame, seconds);
     std::this_thread::sleep_for(std::chrono::seconds(seconds));
     RT_LOGF("netplay", "test: this game goes on\n");
+}
+
+// Test (MKW100_NETPLAY_TEST_SLOW=<ms>[:<race frame>], from race frame 600 by default): this game
+// sleeps that long every race frame from then on, as a slow PC holding the race back (the relay's
+// slow-player drop, NetplayRelay::SetSlowKick).
+void NetplayTestSlow(uint32_t frame) {
+    static uint32_t ms = 0, from = 600;
+    static const bool parsed = [] {
+        if (const char* text = std::getenv("MKW100_NETPLAY_TEST_SLOW"); text && *text) {
+            char* end = nullptr;
+            ms = uint32_t(std::strtoul(text, &end, 0));
+            if (end && *end == ':') from = uint32_t(std::strtoul(end + 1, nullptr, 0));
+        }
+        return true;
+    }();
+    (void)parsed;
+    if (ms == 0 || frame < from) return;
+    if (frame == from) RT_LOGF("netplay", "test: this game sleeps %u ms every race frame from race frame %u\n", ms, from);
+    std::this_thread::sleep_for(std::chrono::milliseconds(ms));
 }
 
 // Test probe (MKW100_NETPLAY_PROBE=1): every 300 race frames, per racer (up to 16), the item
@@ -1544,8 +1563,28 @@ void NetplayPublishPanel() {
     state.wfc = state.inRoom && g_wfcRoom;
     state.watching = g_watching && g_menuRace;
     state.catchingUp = state.watching && !g_watchLive;
-    if (state.watching && g_netplayComplete != UINT32_MAX && g_netplayLastFrame != UINT32_MAX && g_netplayComplete > g_netplayLastFrame)
-        state.behindSeconds = int((g_netplayComplete - g_netplayLastFrame + 59) / 60);
+    if (state.catchingUp && g_netplayComplete != UINT32_MAX && g_netplayLastFrame != UINT32_MAX &&
+        g_netplayComplete > g_netplayLastFrame) {
+        // Seconds to the live race: the gap shrinks by the replay's speed less the racers' 60 frames/s
+        // (play-test 17.12: the gap in seconds of race read as a poor estimate). The replay's speed is
+        // measured each second (smoothed); before it is known, 150 frames/s (live-h's).
+        static NetplayClock::time_point at{};
+        static uint32_t atFrame = 0;
+        static double rate = 0;
+        const auto now = NetplayClock::now();
+        if (!g_watchFast || at == NetplayClock::time_point{} || g_netplayLastFrame < atFrame) {
+            at = now;
+            atFrame = g_netplayLastFrame;
+            if (!g_watchFast) rate = 0;
+        } else if (now - at >= std::chrono::seconds(1)) {
+            const double measured = double(g_netplayLastFrame - atFrame) / std::chrono::duration<double>(now - at).count();
+            rate = rate > 0 ? 0.5 * rate + 0.5 * measured : measured;
+            at = now;
+            atFrame = g_netplayLastFrame;
+        }
+        const double gain = (rate > 0 ? rate : 150.0) - 60.0;
+        state.behindSeconds = gain >= 6.0 ? int(double(g_netplayComplete - g_netplayLastFrame) / gain) + 1 : -1;
+    }
     state.slot = g_netplaySlot;
     state.capacity = g_room.capacity;
     if (state.inRoom) {
@@ -2073,6 +2112,23 @@ void NetplayWatchFast(bool fast, uint32_t frame, CpuContext* ctx) {
             seconds, seconds > 0 ? double(frame - g_watchFastFrom) / seconds : 0.0);
 }
 
+// The camera the live view shows (RaceCameraMgr 0x809C19B8: +0x14 a camera a racer, +0x18 the
+// screens' cameras, +0x1C their count, +0x27 the focused racer), for the log: whose camera is on screen.
+void NetplayLogLiveCamera(const char* when) {
+    const uint32_t manager = Memory::Read32(0x809C19B8);
+    if (!NetplayGuestRam(manager)) return;
+    const uint32_t count = Memory::Read32(manager + 0x1C);
+    const uint32_t cameras = Memory::Read32(manager + 0x14);
+    const uint32_t screens = Memory::Read32(manager + 0x18);
+    const uint32_t shown = NetplayGuestRam(screens) ? Memory::Read32(screens) : 0;
+    int racer = -1;
+    for (uint32_t i = 0; i < count && i < 256 && NetplayGuestRam(cameras); ++i) {
+        if (Memory::Read32(cameras + i * 4) == shown) racer = int(i);
+    }
+    RT_LOGF("netplay", "watch: %s: cameras %u, focused racer %u, the screen shows racer %d's camera\n", when, count,
+            unsigned(Memory::Read8(manager + 0x27)), racer);
+}
+
 // A watcher in the game's own live view (sections 0x6A/0x6B, MKW100_NETPLAY_WATCH_SECTION) switches
 // the racer it follows as the stock live view does: Pages::RaceHUD::ChangeFocusedPlayer (0x80856B74,
 // the HUD's OnNext/OnPrevPlayerSwitch: next = 0, previous = 1 in r5), whose BeforeControlUpdate then
@@ -2085,6 +2141,8 @@ namespace {
 constexpr uint32_t kNetplayLiveViewHudPage = 0x49;  // its race HUD page (live-a: activated in the race)
 void NetplayWatchSwitch(CpuContext* ctx, uint32_t holder) {
     static int lastDirection = 0;
+    static uint32_t logIn = 0;  // frames to the camera's log line after a switch
+    if (logIn != 0 && --logIn == 0) NetplayLogLiveCamera("half a second after the switch");
     const NetplayState pad = NetplayReadState(holder);
     const uint8_t trick = pad[14], stickX = pad[12];  // Input::State +0x12 trick, +0x10 quantised stick X (0..14)
     int direction = trick == 4 || stickX >= 12 ? 1 : trick == 3 || stickX <= 2 ? -1 : 0;
@@ -2113,6 +2171,7 @@ void NetplayWatchSwitch(CpuContext* ctx, uint32_t holder) {
     RT_LOGF("netplay", "watch: %s racer: the HUD follows racer %u (driver focus %u, camera switch pending %u)\n",
             direction < 0 ? "previous" : "next", Memory::Read32(hud + 100),
             NetplayGuestRam(driverMgr) ? unsigned(Memory::Read8(driverMgr + 0x1EC)) : 0xFFu, unsigned(Memory::Read8(hud + 104)));
+    logIn = 30;
 }
 
 // Pages::RaceHUD::ChangeFocusedPlayer (0x80856B74: r3 the HUD, r5 0 next / 1 previous), also called
@@ -2152,9 +2211,13 @@ void NetplayWatchPace(CpuContext* ctx, uint32_t frame) {
     if (!g_watchFast && ahead <= 60 && !g_watchLive) {
         g_watchLive = true;  // came in close enough to the racers: no catching up
         RT_LOGF("netplay", "watch: live at race frame %u\n", frame);
+        NetplayLogLiveCamera("live");
     }
     if (!g_watchFast && ahead > 60) NetplayWatchFast(true, frame, ctx);
-    else if (g_watchFast && ahead <= 8) NetplayWatchFast(false, frame, ctx);
+    else if (g_watchFast && ahead <= 8) {
+        NetplayWatchFast(false, frame, ctx);
+        NetplayLogLiveCamera("caught up");
+    }
 }
 }  // namespace
 
@@ -2210,6 +2273,7 @@ extern "C" void Netplay_InputManagerUpdate_805238f0(CpuContext* ctx) {
             NetplayStore(g_netplaySlot, frame + g_netplayDelay, NetplayReadState(holder));
         }
         NetplayTestHang(frame);
+        NetplayTestSlow(frame);
         NetplayResolve(frame);
         if (g_watching) NetplayWatchPace(ctx, frame);
         if (g_watching) NetplayWatchSwitch(ctx, holder);
@@ -2289,6 +2353,85 @@ extern "C" void Netplay_RaceCameraInit_805a2034(CpuContext* ctx) {
     RT_LOGF("netplay", "camera: follows own racer %u as a player's camera\n", g_netplaySlot);
 }
 REGISTER_NATIVE_WRAPPER_AS(0x805A2034, Netplay_RaceCameraInit_805a2034, "Netplay_RaceCameraInit_805a2034");
+
+// The live view's cameras (play-test 17.12: switching racer moved the minimap's head but not the view,
+// which was the usual one behind the kart; the stock live view films the race with its own cameras).
+// RaceCameraMgr's constructor (0x805A8468) makes one camera a racer, and sets its live view mode
+// (+0x25), only when Racedata's game type (+0xB74) is 6, the stock live view's: else it makes the
+// local players' only, and RaceHUD's switch (RaceCameraMgr::ChangeFocusedPlayer, 0x805A9B04) picked
+// a camera that is not there. RaceCamera::Init (0x805A2034) and 0x805A4C08 check the game type too,
+// and RouteHolder::Init (0x806F0AD8) keeps the
+// course's camera routes once a racer only then (else once a screen: live-k's camera director read
+// past them for racer 1 and jumped to address 0). A watcher's race keeps its own game type (6 sets Raceinfo's
+// spectating flag: no simulation, the karts moved by peers' RACEDATA packets instead), so around
+// those calls only the camera code sees 6. Not the kart movement's checks (0x8058998C, 0x8058BE20:
+// a spectator's karts follow the packets): live-m, with them, desynced 10 s into the live race.
+// MKW100_NETPLAY_WATCH_CAMERA=0: not (the usual camera, which cannot switch racer).
+bool NetplayWatchCameras() {
+    static const bool off = [] {
+        const char* text = std::getenv("MKW100_NETPLAY_WATCH_CAMERA");
+        return text && std::strcmp(text, "0") == 0;
+    }();
+    // The watcher's race section (boot_race.cpp RaceSection: the live view's unless
+    // MKW100_NETPLAY_WATCH_SECTION says otherwise). Not the current section's id: the cameras are made
+    // while the race scene loads, with the section manager still on the globe's (live-i: 1 camera).
+    static const bool liveView = [] {
+        const char* value = std::getenv("MKW100_NETPLAY_WATCH_SECTION");
+        if (!value) return true;
+        const unsigned long section = std::strtoul(value, nullptr, 0);
+        return section >= 0x6A && section <= 0x6F;
+    }();
+    return g_watching && g_menuRace && liveView && !off;
+}
+
+class NetplayLiveViewGameType {
+public:
+    NetplayLiveViewGameType() {
+        if (!NetplayWatchCameras()) return;
+        racedata_ = Memory::Read32(0x809BD728);
+        if (!NetplayGuestRam(racedata_)) {
+            racedata_ = 0;
+            return;
+        }
+        saved_ = Memory::Read32(racedata_ + 0xB74);
+        Memory::Write32(racedata_ + 0xB74, 6);
+    }
+    ~NetplayLiveViewGameType() {
+        if (racedata_) Memory::Write32(racedata_ + 0xB74, saved_);
+    }
+    bool On() const { return racedata_ != 0; }
+private:
+    uint32_t racedata_ = 0, saved_ = 0;
+};
+
+extern "C" void Netplay_RaceCameraMgrCtor_805a8468(CpuContext* ctx) {
+    const NetplayLiveViewGameType liveView;
+    const uint32_t manager = ctx->gpr[3];
+    MKW_GUEST_NEXT(805A8468)(ctx);
+    if (liveView.On()) {
+        RT_LOGF("netplay", "watch: the live view's cameras: %u (one a racer), live view mode %u\n", Memory::Read32(manager + 28),
+                unsigned(Memory::Read8(manager + 37)));
+    }
+}
+REGISTER_NATIVE_WRAPPER_AS(0x805A8468, Netplay_RaceCameraMgrCtor_805a8468, "Netplay_RaceCameraMgrCtor_805a8468");
+
+extern "C" void Netplay_RouteHolderInit_806f0ad8(CpuContext* ctx) {
+    const NetplayLiveViewGameType liveView;
+    MKW_GUEST_NEXT(806F0AD8)(ctx);
+}
+REGISTER_NATIVE_WRAPPER_AS(0x806F0AD8, Netplay_RouteHolderInit_806f0ad8, "Netplay_RouteHolderInit_806f0ad8");
+
+extern "C" void Netplay_LiveCamera_805a2034(CpuContext* ctx) {
+    const NetplayLiveViewGameType liveView;
+    MKW_GUEST_NEXT(805A2034)(ctx);
+}
+REGISTER_NATIVE_WRAPPER_AS(0x805A2034, Netplay_LiveCamera_805a2034, "Netplay_LiveCamera_805a2034");
+
+extern "C" void Netplay_LiveCamera_805a4c08(CpuContext* ctx) {
+    const NetplayLiveViewGameType liveView;
+    MKW_GUEST_NEXT(805A4C08)(ctx);
+}
+REGISTER_NATIVE_WRAPPER_AS(0x805A4C08, Netplay_LiveCamera_805a4c08, "Netplay_LiveCamera_805a4c08");
 
 // Pages::LiveViewWaiting::AfterControlUpdate (0x8064A298): the live view's waiting page (0x93) leaves
 // for its race HUD (0x49) a second in, unless Raceinfo's spectating flag (+0x2D) is set. A watcher

@@ -6,6 +6,9 @@
 param(
     [int]$Port = 7200,
     [string]$Rooms = '7110-7125',
+    # Drop a player whose game alone holds a race under PERCENT of full speed for SECONDS, e.g. '50:30'.
+    # Lockstep runs every racer at the slowest game's speed. '0' (the default): off.
+    [string]$SlowKick = '0',
     [string]$InstallRoot
 )
 $ErrorActionPreference = 'Stop'
@@ -78,8 +81,16 @@ Write-Host '  - on this PC: 127.0.0.1'
 Write-Host '  - everyone else: your public (or Tailscale) address'
 Write-Host '  - in the game: Nintendo WFC, then Worldwide. Everyone needs the same MKW100 version.'
 Write-Host ''
+if ($SlowKick -and $SlowKick -ne '0') {
+    $parts = $SlowKick -split ':'
+    Write-Host "Slow players: one whose game alone holds a race under $($parts[0])% speed for $(if ($parts.Count -gt 1) { $parts[1] } else { 30 }) s is dropped."
+} else {
+    Write-Host 'Slow players: never dropped (-SlowKick 50:30 drops one holding a race under 50% for 30 s).'
+}
 Write-Host "Log: $log"
 Write-Host 'Close this window to stop the server.' -ForegroundColor Cyan
 Write-Host ''
-& $exe --port $Port --rooms $Rooms --log $log --friends (Join-Path (Split-Path $log -Parent) 'mkw100-friends.txt')
+$serverArgs = @('--port', $Port, '--rooms', $Rooms, '--log', $log, '--friends', (Join-Path (Split-Path $log -Parent) 'mkw100-friends.txt'))
+if ($SlowKick -and $SlowKick -ne '0') { $serverArgs += @('--slow-kick', $SlowKick) }
+& $exe @serverArgs
 exit $LASTEXITCODE

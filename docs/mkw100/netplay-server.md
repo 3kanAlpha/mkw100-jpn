@@ -53,6 +53,24 @@ upload while it races, so a usual home connection carries one or two rooms.
 `Play-Online.cmd` sets `MKW100_NETPLAY_WFC=1` (the WFC button opens the game's online pages) and
 `MKW100_NETPLAY_LOBBY=HOST:7200` for the game it starts (`scripts/mkw100/play-online.ps1`).
 
+### Slow players (host option, off by default)
+
+Every racer runs at the slowest game's speed (lockstep), so one slow PC, or a far-away player
+whose input arrives late, slows the whole race. `Host-OnlineServer.cmd -SlowKick 50:30` (the
+server's `--slow-kick 50:30`) drops a player whose game alone holds a race under 50% of full speed
+(60 race frames/s) for 30 s: from then on every game drives that racer with no input, the race goes
+on at full speed, and the player reads why and leaves the room after the race. The in-game panel's
+"Host a room" tab has the same setting for a room hosted from the game.
+
+How the room tells who holds the race: every quarter second it notes the lowest race frame the
+racers' input reached and the one player alone at it. A player alone at the bottom in 70% of the
+last 10 s while the race runs under the limit, for the set time, is dropped. Games that are all
+slow (several on one PC) take turns at the bottom, so none is singled out. The host's own game
+(when it hosts from the game) is never dropped. `MKW100_NETPLAY_SLOW_KICK=PERCENT:SECONDS` sets it
+for tests; `MKW100_NETPLAY_TEST_SLOW=MS[:FRAME]` makes a game sleep that long each race frame.
+slow-b: a game at 40 ms a frame (33% speed) was dropped after 15 s, the race went back to 60
+frames/s, and the room reopened without it.
+
 ## Hosting in the cloud for free: Oracle Cloud Always Free
 
 Oracle's Always Free tier has small VMs that don't expire. It also includes 10 TB of outbound

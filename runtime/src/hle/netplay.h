@@ -106,7 +106,7 @@ struct PanelState {
     int resultsLeft = -1;   // the race is over: seconds left on its results pages (-1: not there)
     bool watching = false;  // this game watches the room's race (a newcomer mid-race): no racer of its own
     bool catchingUp = false;  // watching, and not at the racers yet (loading, or replaying fast)
-    int behindSeconds = 0;    // watching: how far behind the racers (race frames / 60)
+    int behindSeconds = 0;    // catching up: about how long to the live race (0: not known yet, -1: slower than the racers)
     uint32_t slot = 0;
     uint32_t capacity = 0;
     std::string address;    // the host's address (joined), or the port (hosting)

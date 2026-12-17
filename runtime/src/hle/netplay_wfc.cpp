@@ -440,6 +440,18 @@ void UpdateSub(uint32_t controller) {
         for (uint32_t i = 1; i < 4; ++i) Memory::Write8(sub + kSubUserData + aid * 4 + i, 0);
     }
     Memory::Write32(sub + kSubConnectionCount, connections);
+    // The live view's "You will join the next race. Estimated no. players: N" (BMG 1338, 1339 in
+    // battle; 0x807EFADC, outside the region map, so not wrapped) shows this playerCount: a watcher
+    // gets the room's own count past 12, not the 12-aid view's (only the live view reads it then).
+    if (Netplay::Watching() && group.totalPlayers > players) {
+        static uint32_t logged = 0;
+        if (logged != group.totalPlayers) {
+            logged = group.totalPlayers;
+            RT_LOGF("netplay", "wfc: watching: the room's %u players in the live view's estimate (the 12-aid view has %u)\n",
+                    group.totalPlayers, players);
+        }
+        players = group.totalPlayers;
+    }
     Memory::Write32(sub + kSubPlayerCount, players);
     Memory::Write32(sub + kSubAvailableAids, group.aids);
     Memory::Write32(sub + kSubDirectAids, group.aids & ~(1u << group.myAid));

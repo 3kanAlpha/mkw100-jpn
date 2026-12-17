@@ -42,6 +42,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <deque>
@@ -68,13 +69,16 @@ constexpr uint32_t kResendFrames = 8;
 constexpr uint32_t kCatchUpFrames = 96;   // per slot and resend for a client far behind (back from a hang)
 constexpr uint32_t kWatchFrames = 128;    // per slot and resend for a watcher catching up
 // A game coming later than this into the race waits for the next one instead of watching: a watcher
-// replays the race from its start, a few times faster than it runs (about 2.5x measured), so later
-// than this the wait to the live race gets long (MKW100_NETPLAY_WATCH_LATEST: race frames).
-constexpr uint32_t kWatchLatestFrames = 60 * 60;
+// replays the race from its start, a few times faster than it runs (about 2.5x measured, 3 games on
+// one PC), so later than this the wait to the live race gets long (MKW100_NETPLAY_WATCH_LATEST: race
+// frames). 90 s: reaching the globe takes about a minute after the race starts (play-test 17.12).
+constexpr uint32_t kWatchLatestFrames = 90 * 60;
 constexpr uint32_t kRecordMax = 48;        // states per record
 constexpr uint32_t kCheckLogEvery = 1200;  // race frames between "races agree" lines
 constexpr auto kStatsInterval = std::chrono::seconds(10);
 constexpr auto kGone = std::chrono::seconds(30);          // a client heard from no more is out of the room
+constexpr auto kSlowSample = std::chrono::milliseconds(250);  // SlowKick's samples of who holds the race
+constexpr auto kSlowWindow = std::chrono::seconds(10);        // and how far back they count
 constexpr auto kStillRacing = std::chrono::seconds(10);   // a racing client quiet this long counts as done
 constexpr auto kReopenWait = std::chrono::seconds(30);    // the most a reopen waits for racing games
 // A human whose input stops coming while other games wait on it (its game crashed, hung or lost
@@ -204,6 +208,24 @@ uint32_t EnvNumber(const char* name) {
     return text ? uint32_t(std::max(std::atol(text), 0L)) : 0u;
 }
 
+// NetplayRelay::SetSlowKick, or MKW100_NETPLAY_SLOW_KICK=PERCENT:SECONDS until it is called.
+std::atomic<uint32_t> g_slowPercent{0}, g_slowSeconds{30};
+std::atomic<bool> g_slowSet{false};
+void SlowKickSettings(uint32_t& percent, uint32_t& seconds) {
+    if (!g_slowSet.load()) {
+        if (const char* text = std::getenv("MKW100_NETPLAY_SLOW_KICK"); text && *text) {
+            char* end = nullptr;
+            percent = uint32_t(std::strtoul(text, &end, 10));
+            seconds = end && *end == ':' ? uint32_t(std::strtoul(end + 1, nullptr, 10)) : 30u;
+            percent = std::min(percent, 100u);
+            seconds = std::max(seconds, 5u);
+            return;
+        }
+    }
+    percent = g_slowPercent.load();
+    seconds = g_slowSeconds.load();
+}
+
 class Relay {
 public:
     Relay(const NetplayRelay::Options& options, Socket socket)
@@ -212,6 +234,12 @@ public:
           lagMs_(EnvNumber("MKW100_NETPLAY_RELAY_LAG")), lossPercent_(std::min(EnvNumber("MKW100_NETPLAY_RELAY_LOSS"), 90u)),
           dropStall_(EnvNumber("MKW100_NETPLAY_DROP_SECONDS") ? std::chrono::seconds(EnvNumber("MKW100_NETPLAY_DROP_SECONDS")) : kDropStall),
           tokens_(std::random_device{}()) {
+        slowSince_.assign(kSlots, Clock::time_point{});
+        SlowKickSettings(slowPercent_, slowSeconds_);
+        if (slowPercent_) {
+            RT_LOGF("netplay-relay", "slow players: one that alone holds the race under %u%% speed for %u s is dropped\n",
+                    slowPercent_, slowSeconds_);
+        }
         if (lagMs_ || lossPercent_) {
             RT_LOGF("netplay-relay", "test link for every client but slot 0: %u ms each way, %u%% loss\n", lagMs_, lossPercent_);
         }
@@ -243,6 +271,7 @@ public:
             RoomAndStart(now);
             DropGone(now);
             DropStalled(now);
+            SlowKick(now);
             if (started_ && reopenAsked_ != Clock::time_point{}) {
                 bool racing = false;
                 for (const Client& client : clients_) {
@@ -508,6 +537,8 @@ private:
         std::fill(lowest_.begin(), lowest_.end(), kNoFrame);
         std::fill(newest_.begin(), newest_.end(), kNoFrame);
         std::fill(dropFrom_.begin(), dropFrom_.end(), kNoFrame);
+        std::fill(slowSince_.begin(), slowSince_.end(), Clock::time_point{});
+        slowSamples_.clear();
         std::fill(ready_.begin(), ready_.end(), false);
         std::fill(desynced_.begin(), desynced_.end(), false);
         checks_.clear();
@@ -893,6 +924,78 @@ private:
         SendDrops(now);
     }
 
+    // Slow players (NetplayRelay::SetSlowKick). Lockstep runs every game at the slowest one's speed:
+    // the others' input runs ahead of it while they wait. Every kSlowSample the relay notes the lowest
+    // race frame the racing humans reached and the one human alone at it (none when several share it).
+    // A human alone at the bottom in 70% of the last kSlowWindow's samples while the race ran under the
+    // host's percent of 60 frames/s, for the host's seconds, is dropped as a stalled one is (every game
+    // drives its racer with no input from there), told why (Refuse: its room ends after this race) and
+    // leaves the room when it reopens. Games equally slow (several on one PC) take turns at the bottom,
+    // so none is singled out; a far-away player whose input arrives late holds the race the same way.
+    // The host's own game (slot 0 outside a lobby room) is never dropped.
+    void SlowKick(Clock::time_point now) {
+        if (slowPercent_ == 0 || !raceStarted_ || now - lastSlowSample_ < kSlowSample) return;
+        lastSlowSample_ = now;
+        uint32_t low = kNoFrame, lowSlot = kNoFrame, lows = 0, high = 0;
+        for (uint32_t slot = 0; slot < humans_; ++slot) {
+            if (owner_[slot] < 0 || dropFrom_[slot] != kNoFrame) continue;
+            const Client& client = clients_[size_t(owner_[slot])];
+            if (client.tool || client.left) continue;
+            const uint32_t reach = Reach(slot);
+            high = std::max(high, reach);
+            if (low == kNoFrame || reach < low) {
+                low = reach;
+                lowSlot = slot;
+                lows = 1;
+            } else if (reach == low) {
+                ++lows;
+            }
+        }
+        if (low == kNoFrame) return;
+        slowSamples_.push_back({now, low, lows == 1 && high > low ? lowSlot : kNoFrame});
+        while (now - slowSamples_.front().at > kSlowWindow) slowSamples_.pop_front();
+        const SlowSample& first = slowSamples_.front();
+        const double seconds = std::chrono::duration<double>(now - first.at).count();
+        if (seconds < 3.0) return;
+        const double speed = low > first.reach ? double(low - first.reach) / seconds : 0.0;  // race frames/s
+        const bool slow = speed < 0.6 * double(slowPercent_);
+        for (uint32_t slot = 0; slot < humans_; ++slot) {
+            size_t held = 0;
+            for (const SlowSample& sample : slowSamples_) held += sample.slot == slot;
+            const bool holds = slow && held * 10 >= slowSamples_.size() * 7 && owner_[slot] >= 0 &&
+                               dropFrom_[slot] == kNoFrame && !(slot == 0 && !options_.lobbyRoom);
+            if (!holds) {
+                slowSince_[slot] = {};
+                continue;
+            }
+            Client& client = clients_[size_t(owner_[slot])];
+            if (slowSince_[slot] == Clock::time_point{}) {
+                slowSince_[slot] = now;
+                RT_LOGF("netplay-relay", "slot %u (%s) holds the race back: %.0f race frames/s (%.0f%%, under %u%%); dropped after %u s of this\n",
+                        slot, members_[slot].name.data(), speed, speed / 0.6, slowPercent_, slowSeconds_);
+                continue;
+            }
+            if (now - slowSince_[slot] < std::chrono::seconds(slowSeconds_)) continue;
+            for (uint32_t own = client.first; own < client.first + client.count && own < humans_; ++own) {
+                if (dropFrom_[own] == kNoFrame) dropFrom_[own] = Reach(own);
+                slowSince_[own] = {};
+            }
+            client.left = true;  // out of the room when it reopens
+            char reason[256];
+            std::snprintf(reason, sizeof reason,
+                          "your game ran the race at %.0f%% speed for %u s, which held every racer back (this room drops "
+                          "players under %u%%); your racer stops here and you leave the room after this race",
+                          speed / 0.6, slowSeconds_, slowPercent_);
+            Refuse(client.address, client.lagged, reason);
+            RT_LOGF("netplay-relay", "slot %u (%s): held the race under %u%% for %u s (%.0f%% now); dropped from race frame %u "
+                    "(every game drives its racer with no input from there), out of the room after the race\n",
+                    slot, members_[slot].name.data(), slowPercent_, slowSeconds_, speed / 0.6, Reach(slot));
+            lastDrop_ = {};
+            slowSamples_.clear();
+            break;
+        }
+    }
+
     // At the start barrier: a game not ready and heard from no more for kDropLoading while another is
     // ready. It counts as ready from then on (ReadySet), so the waiting games start the countdown.
     void DropLoading(Clock::time_point now) {
@@ -1088,6 +1191,15 @@ private:
     std::vector<std::pair<uint32_t, uint32_t>> fresh_;  // (slot, race frame) received since the last flush
     std::map<uint32_t, CheckEntry> checks_;
     std::map<uint32_t, uint64_t> watcherHashes_;  // per check frame of this race, its first hash (for watchers)
+    struct SlowSample {
+        Clock::time_point at;
+        uint32_t reach;  // the lowest race frame the racing humans reached
+        uint32_t slot;   // the human alone at it (kNoFrame: none)
+    };
+    std::deque<SlowSample> slowSamples_;       // the last kSlowWindow's (SlowKick)
+    std::vector<Clock::time_point> slowSince_;  // since when each human holds the race back ({}: not)
+    Clock::time_point lastSlowSample_{};
+    uint32_t slowPercent_ = 0, slowSeconds_ = 30;
     bool raceStarted_ = false;
     uint32_t lagMs_, lossPercent_;
     Clock::duration dropStall_;
@@ -1140,6 +1252,12 @@ void NetplayRelay::Stop() {
     g_relay = nullptr;
     Close(g_socket);
     g_socket = kNoSocket;
+}
+
+void NetplayRelay::SetSlowKick(uint32_t percent, uint32_t seconds) {
+    NetplayRelayDetail::g_slowPercent.store(std::min(percent, 100u));
+    NetplayRelayDetail::g_slowSeconds.store(std::max(seconds, 5u));
+    NetplayRelayDetail::g_slowSet.store(true);
 }
 
 uint32_t NetplayRelay::ClientsKnowUpTo() {

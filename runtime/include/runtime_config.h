@@ -75,6 +75,7 @@ struct RuntimeUserConfig {
     // [netplay]: the in-game online panel's last choices (netplay_panel.cpp)
     std::optional<std::string> netplayName, netplayJoin;
     std::optional<uint32_t> netplayCharacter, netplayVehicle, netplayPort, netplayCourse, netplayRacers, netplayDelay;
+    std::optional<uint32_t> netplaySlowPercent, netplaySlowSeconds;  // the host's slow-player drop (0%: off)
     std::optional<bool> netplayThisPcOnly;
     std::optional<bool> widescreen;
     std::optional<bool> forceAspect;
@@ -558,6 +559,8 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
     config.netplayCourse = FindConfigUint(document, "netplay", "course");
     config.netplayRacers = FindConfigUint(document, "netplay", "racers");
     config.netplayDelay = FindConfigUint(document, "netplay", "delay");
+    config.netplaySlowPercent = FindConfigUint(document, "netplay", "slow_kick_percent");
+    config.netplaySlowSeconds = FindConfigUint(document, "netplay", "slow_kick_seconds");
     config.netplayThisPcOnly = FindConfigValue<bool>(document, "netplay", "this_pc_only");
     config.widescreen = FindConfigValue<bool>(document, "video", "widescreen");
     config.forceAspect = FindConfigValue<bool>(document, "video", "force_aspect");

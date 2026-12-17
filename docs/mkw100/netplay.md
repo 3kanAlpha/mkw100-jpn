@@ -590,19 +590,38 @@ friend room's page) until the race was over. Now it watches the race:
   - **The Thunder Cloud**: `Item::ObjKumo`'s camera effect (0x807B09F0) calls the race camera
     manager's per-screen object at +0x18 through vtable +0x8, empty in the live view: crashed
     (live-b). A watcher skips it when empty (live-c, live-d: skipped, races agreed).
-  - **The catch-up is covered**: a full-screen "Joining the race in progress... N s to the live race"
-    (netplay_panel.cpp) while it replays, so the first race picture is the live one.
+  - **The catch-up shows the stock "Please wait"** (play-test 17.12 asked for the game's own page,
+    not a black cover): the live view's waiting page stays until the replay is live (below), with a
+    line at the top, "Joining the race in progress: about N s" (netplay_panel.cpp). N is the gap over
+    the replay's measured speed less the racers' 60 frames/s (150 frames/s until measured), no longer
+    the gap in seconds of race.
   - **The globe's bubbles**: the watcher asks after 5 s on the globe page (was 3 s). Their animation
     waits for a full room, which a racing room's few players never make (play-test 17.12).
   - **The waiting page** (play-test 17.12: the race showed at its start and seemed stuck): the live
     view's `LiveViewWaiting` (page 0x93) leaves for its HUD a second in unless Raceinfo's spectating
-    flag is set (`AfterControlUpdate`, 0x8064A298). A watcher keeps it until its replay is live (the
-    full-screen "Joining the race in progress" covers it; "Loading the race" before the race frames
-    run). live-h: the page held through 35 s of catch-up (5123 frames, 145 frames/s), then the HUD.
-  - **Too late to watch**: the relay refuses a watcher once the race is past 60 s
-    (`MKW100_NETPLAY_WATCH_LATEST`, race frames): the replay runs about 2.5x the race, so the wait
-    would get long. The game waits on the globe for the next race as before (late-a: 75 s in, refused,
-    raced race 2).
+    flag is set (`AfterControlUpdate`, 0x8064A298). A watcher keeps it until its replay is live.
+    live-h: the page held through 35 s of catch-up (5123 frames, 145 frames/s), then the HUD.
+  - **Too late to watch**: the relay refuses a watcher once the race is past 90 s
+    (`MKW100_NETPLAY_WATCH_LATEST`, race frames; 60 s at first, but reaching the globe takes about a
+    minute after the race starts, and live-l's newcomer came at 62 s): the replay runs about 2.5x the
+    race with 3 games on one PC, so the wait would get long. The game waits on the globe for the next
+    race as before (late-a: 75 s in with 60 s, refused, raced race 2).
+  - **The live view's cameras** (play-test 17.12: switching moved the minimap's head, not the view;
+    the stock live view films the race with its own moving cameras). `RaceCameraMgr`'s constructor
+    (0x805A8468) makes one camera a racer, and its live view mode (+0x25, the cinematic
+    `AutoCameraMoverRace`), only when Racedata's game type (+0xB74) is 6; else one a screen, and
+    `ChangeFocusedPlayer` (0x805A9B04) put a camera that is not there on screen (live-i: "the screen's
+    camera" of racer 1 was garbage). `RouteHolder::Init` (0x806F0AD8) keeps the course's camera routes
+    once a racer only then too (else the director read past them for racer 1 and jumped to 0, live-k).
+    The watcher's race keeps its own game type (6 sets Raceinfo's spectating flag: no simulation), and
+    around those two, `RaceCamera::Init` (0x805A2034) and 0x805A4C08 the game type reads 6
+    (`MKW100_NETPLAY_WATCH_CAMERA=0`: not). Pitfall: 0x8058998C and 0x8058BE20 check game type 6 too,
+    but they are kart movement (a spectator's karts follow the packets): with them, live-m desynced
+    10 s into the live race. live-n: 24 cameras, the screen shows the switched racer's camera, the
+    watcher agreed to the end and raced race 2 (3 races agree).
+  - **"Estimated no. players"** (the live view's BMG 1338, 1339 in battle, 0x807EFADC): RKNetController's
+    current sub's playerCount, the game's 12-aid view. A watcher's sub gets the room's own count past 12
+    (netplay_wfc.cpp `UpdateSub`; 0x807EFADC is outside the region map, so not wrapped).
   - **The relay's resends**: a watcher whose race has not run yet (ack none) gets its first frames once
     a second, no longer every 40 ms (the play-test's stuck watcher got ~130 KB/s).
   - **Diagnostic**: "watch: N updates in the race scene: stage S, ..." every 2 s while a watcher's race

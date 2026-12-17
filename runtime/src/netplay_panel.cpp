@@ -5,6 +5,7 @@
 #include "netplay_panel.h"
 
 #include "hle/netplay.h"
+#include "hle/netplay_relay.h"
 #include "local_vs.h"
 #include "runtime_config.h"
 
@@ -67,6 +68,8 @@ std::array<char, 96> g_join{};
 int g_courseIndex = 0;   // into kCourses, or kRandomCourse
 int g_racers = 12;
 int g_delay = 4;
+int g_slowPercent = 0;   // the host's slow-player drop (NetplayRelay::SetSlowKick): 0 is off
+int g_slowSeconds = 30;
 std::vector<std::string> g_addresses;  // this PC's addresses, for the host to pass on
 std::mt19937 g_random{std::random_device{}()};
 
@@ -90,6 +93,8 @@ void LoadChoices() {
     }
     if (config.netplayRacers) g_racers = int(std::clamp<uint32_t>(*config.netplayRacers, 1, uint32_t(LocalVs::MaxRacers())));
     if (config.netplayDelay) g_delay = int(std::clamp<uint32_t>(*config.netplayDelay, 1, 10));
+    if (config.netplaySlowPercent) g_slowPercent = int(std::min<uint32_t>(*config.netplaySlowPercent, 90));
+    if (config.netplaySlowSeconds) g_slowSeconds = int(std::clamp<uint32_t>(*config.netplaySlowSeconds, 10, 120));
 }
 
 void SavePlayer() {
@@ -147,11 +152,22 @@ void DrawHostJoin() {
         ImGui::SetNextItemWidth(220);
         ImGui::SliderInt("Input delay (race frames)", &g_delay, 1, 10, "%d", ImGuiSliderFlags_AlwaysClamp);
         ImGui::TextDisabled("About the slowest player's ping in ms / 17, plus 1. 4 suits most.");
+        ImGui::SetNextItemWidth(220);
+        ImGui::SliderInt("Drop a player holding the race under", &g_slowPercent, 0, 90, g_slowPercent == 0 ? "never" : "%d%% speed",
+                         ImGuiSliderFlags_AlwaysClamp);
+        if (g_slowPercent > 0) {
+            ImGui::SetNextItemWidth(220);
+            ImGui::SliderInt("for (seconds)", &g_slowSeconds, 10, 120, "%d s", ImGuiSliderFlags_AlwaysClamp);
+        }
+        ImGui::TextDisabled("Every racer runs at the slowest game's speed. Your own game is never dropped.");
         if (ImGui::Button("Open the room", ImVec2(200, 0))) {
             SavePlayer();
             RuntimeConfigFile::WriteSetting("netplay", "port", std::to_string(g_port));
             RuntimeConfigFile::WriteSetting("netplay", "this_pc_only", g_thisPcOnly ? "true" : "false");
             RuntimeConfigFile::WriteSetting("netplay", "delay", std::to_string(g_delay));
+            RuntimeConfigFile::WriteSetting("netplay", "slow_kick_percent", std::to_string(g_slowPercent));
+            RuntimeConfigFile::WriteSetting("netplay", "slow_kick_seconds", std::to_string(g_slowSeconds));
+            NetplayRelay::SetSlowKick(uint32_t(g_slowPercent), uint32_t(g_slowSeconds));
             Netplay::PanelHost(uint16_t(g_port), g_thisPcOnly, uint32_t(g_delay), Player());
         }
         ImGui::Spacing();
@@ -290,25 +306,22 @@ void Draw() {
         }
         ImGui::End();
     }
-    if (state.catchingUp) {
-        // The watcher replays the race from its start to reach the racers: covered, so what shows
-        // first is the live race (play-test: the replay's countdown looked like joining at the start).
+    if (state.catchingUp && state.resultsLeft < 0) {
+        // The watcher replays the race from its start to reach the racers, under the live view's own
+        // waiting page ("Please wait", held until the replay is live): a line on how long it takes.
         const ImGuiViewport* viewport = ImGui::GetMainViewport();
-        ImGui::SetNextWindowPos(viewport->Pos, ImGuiCond_Always);
-        ImGui::SetNextWindowSize(viewport->Size, ImGuiCond_Always);
-        ImGui::SetNextWindowBgAlpha(1.0f);
-        const ImGuiWindowFlags cover = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoSavedSettings |
-                                       ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav;
-        if (ImGui::Begin("###netplay-catching-up", nullptr, cover)) {
-            const char* line1 = "Joining the race in progress...";
-            char line2[96];
-            if (state.behindSeconds > 0) std::snprintf(line2, sizeof line2, "%d s to the live race", state.behindSeconds);
-            else std::snprintf(line2, sizeof line2, "Loading the race");
-            const ImVec2 size1 = ImGui::CalcTextSize(line1), size2 = ImGui::CalcTextSize(line2);
-            ImGui::SetCursorPos(ImVec2((viewport->Size.x - size1.x) * 0.5f, viewport->Size.y * 0.5f - size1.y));
-            ImGui::TextUnformatted(line1);
-            ImGui::SetCursorPos(ImVec2((viewport->Size.x - size2.x) * 0.5f, viewport->Size.y * 0.5f + size2.y * 0.5f));
-            ImGui::TextUnformatted(line2);
+        ImGui::SetNextWindowPos(ImVec2(viewport->Pos.x + viewport->Size.x * 0.5f, viewport->Pos.y + viewport->Size.y * 0.06f),
+                                ImGuiCond_Always, ImVec2(0.5f, 0.0f));
+        ImGui::SetNextWindowBgAlpha(0.75f);
+        const ImGuiWindowFlags overlay = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_AlwaysAutoResize |
+                                         ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav;
+        if (ImGui::Begin("###netplay-catching-up", nullptr, overlay)) {
+            if (state.behindSeconds > 0)
+                ImGui::Text("Joining the race in progress: about %d s", state.behindSeconds);
+            else if (state.behindSeconds < 0)
+                ImGui::TextUnformatted("Joining the race in progress (this PC replays it slowly)");
+            else
+                ImGui::TextUnformatted("Loading the race in progress");
         }
         ImGui::End();
     } else if (state.watching && state.resultsLeft < 0) {
@@ -321,10 +334,7 @@ void Draw() {
                                          ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav;
         if (ImGui::Begin("###netplay-watching", nullptr, overlay)) {
             ImGui::TextUnformatted("WATCHING - the room is racing. You join the next race.");
-            if (state.catchingUp)
-                ImGui::Text("Fast-forwarding to the live race (no sound): %d s behind", state.behindSeconds);
-            else
-                ImGui::TextUnformatted("Live. Left / right (D-pad or stick): switch racer");
+            ImGui::TextUnformatted("Live. Left / right (D-pad or stick): switch racer");
         }
         ImGui::End();
     }

@@ -31,6 +31,12 @@ void Stop();
 // one has not said yet. The host's game waits for it before it exits, since the relay goes with it.
 uint32_t ClientsKnowUpTo();
 
+// Slow players, for every room opened from now on (the host's settings; the server's --slow-kick):
+// a human that alone holds the race under `percent` of full speed (60 race frames/s) for `seconds`
+// is dropped from the race (its racer gets no input from there) and told why; it leaves the room
+// after the race. percent 0: off (the default; MKW100_NETPLAY_SLOW_KICK=PERCENT:SECONDS sets it too).
+void SetSlowKick(uint32_t percent, uint32_t seconds);
+
 // The online lobby's rooms: the same relay, each on its own port and thread, as many as it likes
 // (Start/Stop above are the host's game's one room).
 class Room;

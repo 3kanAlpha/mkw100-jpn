@@ -12,6 +12,7 @@
 // MKW100_NETPLAY_RELAY_LOSS work as in a game that serves the lobby (test settings).
 
 #include "netplay_lobby.h"
+#include "netplay_relay.h"
 #include "runtime_log.h"
 
 #include <chrono>
@@ -25,11 +26,14 @@ namespace {
 void Usage(std::FILE* to) {
     std::fprintf(to,
                  "usage: mkw100-server [--port PORT] [--rooms FIRST-LAST] [--log FILE] [--friends FILE]\n"
+                 "                     [--slow-kick PERCENT:SECONDS]\n"
                  "  --port PORT         the lobby's UDP port (default %u)\n"
                  "  --rooms FIRST-LAST  the race rooms' UDP ports, one a group (default %u-%u)\n"
                  "  --log FILE          also append the log to FILE\n"
                  "  --friends FILE      keep which game owns each friend code in FILE (else until the\n"
-                 "                      server stops)\n",
+                 "                      server stops)\n"
+                 "  --slow-kick P:S     drop a player whose game alone holds a race under P%% of full\n"
+                 "                      speed for S seconds (e.g. 50:30; default off)\n",
                  unsigned(NetplayLobby::kDefaultPort), unsigned(NetplayLobby::kDefaultRoomPort),
                  unsigned(NetplayLobby::kDefaultRoomPort + NetplayLobby::kDefaultRoomPorts - 1));
 }
@@ -71,6 +75,16 @@ int main(int argc, char** argv) {
                 std::fprintf(stderr, "mkw100-server: cannot write the log file %s\n", path);
                 return 2;
             }
+        } else if (arg == "--slow-kick" && hasValue) {
+            const std::string value = argv[++i];
+            char* end = nullptr;
+            const unsigned long percent = std::strtoul(value.c_str(), &end, 10);
+            const unsigned long seconds = end && *end == ':' ? std::strtoul(end + 1, nullptr, 10) : 30ul;
+            if (value.empty() || percent > 100 || seconds < 5 || seconds > 600) {
+                std::fprintf(stderr, "mkw100-server: --slow-kick takes PERCENT:SECONDS, e.g. 50:30 (0 is off, 5-600 s)\n");
+                return 2;
+            }
+            NetplayRelay::SetSlowKick(uint32_t(percent), uint32_t(seconds));
         } else if (arg == "--friends" && hasValue) {
             NetplayLobby::SetFriendKeysFile(argv[++i]);
         } else if (arg == "-h" || arg == "--help") {
