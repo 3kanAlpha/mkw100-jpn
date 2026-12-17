@@ -565,6 +565,19 @@ friend room's page) until the race was over. Now it watches the race:
   watching and joins the next race, and while it catches up how many seconds behind the racers it
   is (play-test menu-1217-135618 found the watch with no banner looked like racing as Mario with no
   sound: the view is the host bot's racer).
+- **The game's own live view (research, 17.12.2026)**: a stock newcomer whose globe search finds a
+  room mid-race goes through `Pages::GlobeSearch::PrepareLiveView` (0x80609E84: the course, each
+  player's SELECT racer, Miis and engine class from RH1) to section 0x6A/0x6B (VS) or 0x6E/0x6F
+  (battle), with the pages `LiveViewWaiting` and `LiveViewHUD`. Spectating there is Racedata's game
+  type (+0xB74) 6, which Raceinfo's constructor turns into its flag +0x2D (`RaceScene::isSpectating`):
+  with it `RaceScene::UpdateRaceInstances` skips `AI::Manager::Update`, `DriverMgr::Update` and the
+  item and kart updates, and the karts move only from the peers' RACEDATA
+  (`RKNet::PacketMgr::UpdateAsSpectator`). MKW100's lockstep sends inputs, not kart states, so its
+  watcher keeps its own simulation (game type as before, flag 0) and only the section changes:
+  `MKW100_NETPLAY_WATCH_SECTION=0x6A` (experiment, BootRace::RaceSection). live-a: the watcher's race in
+  section 0x6A (pages 0x93, then 0x49 in the race, 0x48 after) agreed with the racers' at every check
+  to race frame 13200, caught up at 119 frames/s, and its results asked for the vote (0x58) themselves.
+  Not seen in a window yet (its HUD and whether its camera switches between racers).
 - **Not in friend rooms yet** (`MKW100_NETPLAY_FRIEND_WATCH=1` turns it on for tests): after the
   watched race the watcher's friend room pages (section 0x56) stay on `FriendRoomWaiting` (page 0x9B)
   while the room is at its vote (racers coming back after a GP pass it at once), so the Start never
