@@ -50,10 +50,12 @@
 #               they join your friend room once you open it. With -Bot friend-host: they join the
 #               bot's room, and a second bot ("bot2", headless) joins it too (with -ShowFakes the
 #               fakes copy its packets, so you see them, whoever joins first); the bot starts once
-#               everyone is in (-StartPlayers, default the fakes + you + the two bots, at most 24).
+#               everyone is in (-StartPlayers, default the fakes + you + the two bots).
+#               At most 22 fakes with a worldwide bot (24 a room), 97 with a friend bot (100).
 # -ShowFakes (with -FakePlayers): the fake players also show in your menus (the globe, the vote,
 #               the friend room page), as many as fit the 12-player view, each a copy of the bot;
 #               in a friend room up to 12 more fill the bubbles' second row (-FakePlayers 22),
+#               and past 24 that row takes turns every 3 s (e.g. -Bot friend-join -FakePlayers 40),
 #               on the Worldwide globe and the VR page they take turns with the first 12 every 3 s
 #               (the ones past 12 each show one of the game's default Miis)
 #               (its Mii, racer and vote): a full room's look on one PC. The lobby makes them from
@@ -69,7 +71,7 @@ param(
     [ValidateRange(0, 4)][int]$Windows = 2,
     [ValidateSet('none', 'join', 'host', 'worldwide', 'worldwide-late', 'friend-join', 'friend-host', 'friend-late')][string]$Bot = 'none',
     # -Bot friend-host: the bot starts its room once it has this many players (the lobby's totals).
-    [ValidateRange(2, 24)][int]$StartPlayers = 2,
+    [ValidateRange(2, 100)][int]$StartPlayers = 2,
     # -Bot friend-*: the bot's friend room mode (0 VS, 1 team VS, 2 balloon battle, 3 coin battle).
     [ValidateRange(0, 3)][int]$Mode = 0,
     [int]$Port = 7100,
@@ -81,7 +83,7 @@ param(
     [ValidateRange(2, 255)][int]$Players = 12,
     [switch]$OnlinePages,
     # Fake players in the window's Worldwide room (a worldwide bot) or friend room (friend-join).
-    [ValidateRange(0, 22)][int]$FakePlayers = 0,
+    [ValidateRange(0, 97)][int]$FakePlayers = 0,
     # The fake players show in the menus too (see above).
     [switch]$ShowFakes,
     # An online server (HOST:PORT) instead of a bot's own lobby.
@@ -94,15 +96,16 @@ $worldwide = $Bot -like 'worldwide*'
 $friendBot = $Bot -like 'friend-*'
 if ($FakePlayers -gt 0 -and !$worldwide -and !$friendBot) { throw '-FakePlayers needs -Bot worldwide, worldwide-late, friend-join or friend-host' }
 if ($ShowFakes -and $FakePlayers -eq 0) { throw '-ShowFakes needs -FakePlayers' }
+if ($worldwide -and $FakePlayers -gt 22) { throw '-FakePlayers: at most 22 with a worldwide bot (a Worldwide room holds 24)' }
 # friend-late: the bot hosts as with friend-host, and starts with the second bot, without you.
 $friendHost = $Bot -eq 'friend-host' -or $Bot -eq 'friend-late'
 if ($Bot -eq 'friend-late' -and $Lobby) { throw '-Bot friend-late needs the bot''s own lobby (no -Lobby)' }
 # friend-host with fake players: a second bot joins the room too (the puppets' template, see above).
 $secondBot = ($Bot -eq 'friend-host' -and $FakePlayers -gt 0) -or $Bot -eq 'friend-late'
 if ($secondBot) {
-    if ($FakePlayers -gt 21) { throw '-FakePlayers: at most 21 with -Bot friend-host (the room holds 24: you, two bots and the fakes)' }
+    if ($FakePlayers -gt 97) { throw '-FakePlayers: at most 97 with -Bot friend-host (a room holds 100: you, two bots and the fakes)' }
     $without = if ($Bot -eq 'friend-late') { 2 } else { 3 }
-    if (!$PSBoundParameters.ContainsKey('StartPlayers')) { $StartPlayers = [Math]::Min(24, $FakePlayers + $without) }
+    if (!$PSBoundParameters.ContainsKey('StartPlayers')) { $StartPlayers = [Math]::Min(100, $FakePlayers + $without) }
 }
 $hubShow = if ($ShowFakes) { @('--show') } else { @() }
 if ($Lobby -and $Lobby -notmatch ':\d+$') { $Lobby += ':7200' }
