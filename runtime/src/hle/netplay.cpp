@@ -167,6 +167,7 @@ uint32_t g_netplayRingSize = kNetplayRing;
 // silent (VI lockstep pacing), then on at the race's own pace; when the room goes on to its vote it
 // leaves the race for its home section, where it joins the race room as everyone does.
 bool g_watching = false;
+bool g_watchLive = false;  // the watcher reached the racers once (its race shows from then on)
 bool g_watchFast = false;          // catching up: VI lockstep and silence are this game's
 bool g_watchLockstepOwn = false;   // VI turbo is on from here (not in a --lockstep test)
 bool g_watchSilencedOwn = false;   // and the sound silenced here
@@ -1542,7 +1543,7 @@ void NetplayPublishPanel() {
     state.starting = state.inRoom && (g_room.sendStart || g_room.started);
     state.wfc = state.inRoom && g_wfcRoom;
     state.watching = g_watching && g_menuRace;
-    state.catchingUp = state.watching && g_watchFast;
+    state.catchingUp = state.watching && !g_watchLive;
     if (state.watching && g_netplayComplete != UINT32_MAX && g_netplayLastFrame != UINT32_MAX && g_netplayComplete > g_netplayLastFrame)
         state.behindSeconds = int((g_netplayComplete - g_netplayLastFrame + 59) / 60);
     state.slot = g_netplaySlot;
@@ -2066,6 +2067,7 @@ void NetplayWatchFast(bool fast, uint32_t frame, CpuContext* ctx) {
     if (g_watchSilencedOwn) AudioBackend::Instance().SetSilenced(false);
     g_watchLockstepOwn = g_watchSilencedOwn = false;
     if (frame == UINT32_MAX || frame < g_watchFastFrom) return;  // the watch ended while catching up
+    g_watchLive = true;
     const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - g_watchFastSince).count();
     RT_LOGF("netplay", "watch: caught up at race frame %u (%u frames in %.1f s, %.0f frames/s)\n", frame, frame - g_watchFastFrom,
             seconds, seconds > 0 ? double(frame - g_watchFastFrom) / seconds : 0.0);
@@ -2147,6 +2149,10 @@ REGISTER_NATIVE_WRAPPER_AS(0x80856B74, Netplay_HudChangeFocus_80856b74, "Netplay
 void NetplayWatchPace(CpuContext* ctx, uint32_t frame) {
     const uint32_t known = g_netplayComplete == UINT32_MAX ? frame : g_netplayComplete;
     const uint32_t ahead = known > frame ? known - frame : 0;
+    if (!g_watchFast && ahead <= 60 && !g_watchLive) {
+        g_watchLive = true;  // came in close enough to the racers: no catching up
+        RT_LOGF("netplay", "watch: live at race frame %u\n", frame);
+    }
     if (!g_watchFast && ahead > 60) NetplayWatchFast(true, frame, ctx);
     else if (g_watchFast && ahead <= 8) NetplayWatchFast(false, frame, ctx);
 }
@@ -2171,6 +2177,19 @@ extern "C" void Netplay_InputManagerUpdate_805238f0(CpuContext* ctx) {
     if (g_netplayRelay && !g_netplayBarrierPassed) NetplayPing();
     if (!g_netplayBarrierPassed && raceinfo && Memory::Read32(raceinfo + kNetplayRaceinfoStage) >= 1) {
         NetplayStartBarrier();
+    }
+    if (g_watching && !g_watchLive && raceinfo) {
+        // Diagnostic: a play-test watcher's race never left its start (stage 0) in a window.
+        static uint32_t calls = 0;
+        if (++calls % 120 == 0 && calls <= 3600 && !NetplayRacing(raceinfo)) {
+            const uint32_t sectionMgr = Memory::Read32(kNetplaySectionMgr);
+            const uint32_t section = NetplayGuestRam(sectionMgr) ? Memory::Read32(sectionMgr) : 0;
+            const uint32_t pages = NetplayGuestRam(section) ? Memory::Read32(section) : 0;
+            RT_LOGF("netplay", "watch: %u updates in the race scene: stage %u, race frames %u, section 0x%02X, known to %u\n", calls,
+                    Memory::Read32(raceinfo + kNetplayRaceinfoStage), Memory::Read32(raceinfo + kNetplayRaceinfoFrames), pages,
+                    g_netplayComplete);
+        }
+        if (calls > 3600 || NetplayRacing(raceinfo)) calls = calls > 3600 ? calls : 0;
     }
     if (!NetplayRacing(raceinfo)) {
         // Keep answering peers that are still finishing their race frames.
@@ -2270,6 +2289,15 @@ extern "C" void Netplay_RaceCameraInit_805a2034(CpuContext* ctx) {
     RT_LOGF("netplay", "camera: follows own racer %u as a player's camera\n", g_netplaySlot);
 }
 REGISTER_NATIVE_WRAPPER_AS(0x805A2034, Netplay_RaceCameraInit_805a2034, "Netplay_RaceCameraInit_805a2034");
+
+// Pages::LiveViewWaiting::AfterControlUpdate (0x8064A298): the live view's waiting page (0x93) leaves
+// for its race HUD (0x49) a second in, unless Raceinfo's spectating flag (+0x2D) is set. A watcher
+// keeps it until its replay reached the racers: the race shows only once it is live.
+extern "C" void Netplay_LiveViewWaitingUpdate_8064a298(CpuContext* ctx) {
+    if (g_watching && !g_watchLive) return;
+    MKW_GUEST_NEXT(8064A298)(ctx);
+}
+REGISTER_NATIVE_WRAPPER_AS(0x8064A298, Netplay_LiveViewWaitingUpdate_8064a298, "Netplay_LiveViewWaitingUpdate_8064a298");
 
 // Item::ObjKumo's camera effect (0x807B09F0, called by ObjKumo::Update when the Thunder Cloud strikes):
 // it calls the race camera manager's (0x809C19B8) per-screen object at +0x18 through its vtable +0x8.
@@ -3143,6 +3171,7 @@ void Netplay::WfcWatch(const std::string& address, const std::string& name, bool
         const NetplayHeader watch = NetplayWire::MakeHeader(NetplayKind::Watch, NetplayWire::kAnySlot);
         std::memcpy(g_room.join.data(), &watch, sizeof(watch));
         g_watching = true;
+        g_watchLive = false;
         g_wfcRoom = true;
         g_wfcFriend = friendRoom;
         RT_LOGF("netplay", "watch: asking the race room at %s for its race\n", address.c_str());

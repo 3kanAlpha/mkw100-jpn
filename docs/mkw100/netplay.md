@@ -592,7 +592,22 @@ friend room's page) until the race was over. Now it watches the race:
     (live-b). A watcher skips it when empty (live-c, live-d: skipped, races agreed).
   - **The catch-up is covered**: a full-screen "Joining the race in progress... N s to the live race"
     (netplay_panel.cpp) while it replays, so the first race picture is the live one.
-  - **The globe's bubbles**: the watcher asks after 8 s on the globe page (was 3 s).
+  - **The globe's bubbles**: the watcher asks after 5 s on the globe page (was 3 s). Their animation
+    waits for a full room, which a racing room's few players never make (play-test 17.12).
+  - **The waiting page** (play-test 17.12: the race showed at its start and seemed stuck): the live
+    view's `LiveViewWaiting` (page 0x93) leaves for its HUD a second in unless Raceinfo's spectating
+    flag is set (`AfterControlUpdate`, 0x8064A298). A watcher keeps it until its replay is live (the
+    full-screen "Joining the race in progress" covers it; "Loading the race" before the race frames
+    run). live-h: the page held through 35 s of catch-up (5123 frames, 145 frames/s), then the HUD.
+  - **Too late to watch**: the relay refuses a watcher once the race is past 60 s
+    (`MKW100_NETPLAY_WATCH_LATEST`, race frames): the replay runs about 2.5x the race, so the wait
+    would get long. The game waits on the globe for the next race as before (late-a: 75 s in, refused,
+    raced race 2).
+  - **The relay's resends**: a watcher whose race has not run yet (ack none) gets its first frames once
+    a second, no longer every 40 ms (the play-test's stuck watcher got ~130 KB/s).
+  - **Diagnostic**: "watch: N updates in the race scene: stage S, ..." every 2 s while a watcher's race
+    has not run yet (the play-test's never left stage 0, while the PC ran 3 games at 15-27 frames/s
+    after a controller was plugged in).
 - **Not in friend rooms yet** (`MKW100_NETPLAY_FRIEND_WATCH=1` turns it on for tests): after the
   watched race the watcher's friend room pages (section 0x56) stay on `FriendRoomWaiting` (page 0x9B)
   while the room is at its vote (racers coming back after a GP pass it at once), so the Start never

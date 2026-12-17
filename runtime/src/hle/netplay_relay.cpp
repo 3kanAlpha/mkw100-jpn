@@ -67,6 +67,10 @@ constexpr auto kStall = std::chrono::milliseconds(40);
 constexpr uint32_t kResendFrames = 8;
 constexpr uint32_t kCatchUpFrames = 96;   // per slot and resend for a client far behind (back from a hang)
 constexpr uint32_t kWatchFrames = 128;    // per slot and resend for a watcher catching up
+// A game coming later than this into the race waits for the next one instead of watching: a watcher
+// replays the race from its start, a few times faster than it runs (about 2.5x measured), so later
+// than this the wait to the live race gets long (MKW100_NETPLAY_WATCH_LATEST: race frames).
+constexpr uint32_t kWatchLatestFrames = 60 * 60;
 constexpr uint32_t kRecordMax = 48;        // states per record
 constexpr uint32_t kCheckLogEvery = 1200;  // race frames between "races agree" lines
 constexpr auto kStatsInterval = std::chrono::seconds(10);
@@ -766,6 +770,14 @@ private:
             Refuse(from, lagged, "no race to watch");
             return;
         }
+        static const uint32_t latest = [] {
+            const char* value = std::getenv("MKW100_NETPLAY_WATCH_LATEST");
+            return value ? uint32_t(std::strtoul(value, nullptr, 0)) : kWatchLatestFrames;
+        }();
+        if (Reach(0) != kNoFrame && Reach(0) > latest) {
+            Refuse(from, lagged, "the race is too far along to watch; wait for the next one");
+            return;
+        }
         Client client;
         client.address = from;
         do client.token = uint32_t(tokens_()); while (client.token == 0 || FindToken(client.token));
@@ -979,6 +991,10 @@ private:
     void Resend(Client& client, Clock::time_point now) {
         if (!raceStarted_ || now - client.ackChanged < kStall || now - client.lastResend < kStall) return;
         if (client.watcher && !client.startAcked) return;
+        // A watcher whose race has not started yet knows nothing yet (ack none): its first frames
+        // once a second, not each kStall (a play-test watcher held in its race's start got the same
+        // 128 frames 25 times a second, ~130 KB/s, while the PC was struggling).
+        if (client.watcher && client.ack == kNoFrame && now - client.lastResend < std::chrono::seconds(1)) return;
         Packer packer(*this, client);
         for (uint32_t slot = 0; slot < humans_; ++slot) {
             if (Owns(client, slot) || lowest_[slot] == kNoFrame) continue;

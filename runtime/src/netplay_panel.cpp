@@ -302,7 +302,8 @@ void Draw() {
         if (ImGui::Begin("###netplay-catching-up", nullptr, cover)) {
             const char* line1 = "Joining the race in progress...";
             char line2[96];
-            std::snprintf(line2, sizeof line2, "%d s to the live race", state.behindSeconds);
+            if (state.behindSeconds > 0) std::snprintf(line2, sizeof line2, "%d s to the live race", state.behindSeconds);
+            else std::snprintf(line2, sizeof line2, "Loading the race");
             const ImVec2 size1 = ImGui::CalcTextSize(line1), size2 = ImGui::CalcTextSize(line2);
             ImGui::SetCursorPos(ImVec2((viewport->Size.x - size1.x) * 0.5f, viewport->Size.y * 0.5f - size1.y));
             ImGui::TextUnformatted(line1);
