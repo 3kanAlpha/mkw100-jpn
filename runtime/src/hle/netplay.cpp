@@ -1623,6 +1623,15 @@ uint32_t NetplayWatchHome() {
     return g_wfcFriend ? kNetplaySectionFriendRoom : kNetplaySectionWfcVote;
 }
 
+// Out of the race room after the watch, keeping the friend room's mode the watched race had: the
+// room's Start for this newcomer leads to that mode's vote (a battle room's to the battle vote).
+void NetplayWatchRoomClose() {
+    const bool friendRoom = g_wfcFriend;
+    const uint32_t mode = g_wfcFriendMode;
+    NetplayRoomClose(true);
+    if (friendRoom) g_wfcFriendMode = mode;
+}
+
 // The watch is over (the room went on to its vote, the host's relay sent the watcher away, or the
 // results timed out): out of the race now, wherever it is, and out of the race room (it joins it
 // as a member from its home section, as every newcomer does).
@@ -1632,7 +1641,7 @@ void NetplayWatchEnd(CpuContext* ctx, const std::string& why) {
     const uint32_t home = NetplayWatchHome();
     RT_LOGF("netplay", "watch: %s at race frame %u; leaving the race for section 0x%02X\n", why.c_str(), g_netplayLastFrame, home);
     NetplayMenuRaceOver();
-    NetplayRoomClose(true);
+    NetplayWatchRoomClose();
     NetplayGoToSection(ctx, sectionMgr, home);
     g_watchEndedFrames = 1;
 }
@@ -3223,7 +3232,7 @@ uint32_t Netplay::RouteSection(uint32_t id) {
         const uint32_t home = NetplayWatchHome();
         RT_LOGF("netplay", "watch: the results asked for section 0x%02X; leaving for section 0x%02X\n", id, home);
         NetplayMenuRaceOver();
-        NetplayRoomClose(true);
+        NetplayWatchRoomClose();
         return home;
     }
     if (g_menuRace) {

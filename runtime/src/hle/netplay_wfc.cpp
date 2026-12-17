@@ -361,6 +361,9 @@ uint16_t g_lastAids = 0;
 uint32_t g_lastGroup = 0;
 bool g_openForNewcomers = false;  // the host reopened the lobby's room during a race (RaceRoomFrame)
 bool g_onRoomPage = false;         // the host is on a friend room's page between GPs (open for newcomers)
+// A newcomer back from watching a friend room's race, on the room page section's first page (see
+// RaceRoomFrame): its sub says the room is open, so the stock waiting page lets it on to the room page.
+bool g_watchedRoomPage = false;
 bool g_roomPageStarted = false;    // and pressed Start there: the room closes for the vote
 
 std::string LobbyHost(uint16_t& port) {
@@ -415,7 +418,7 @@ void PlayerLeft(CpuContext* ctx, uint32_t controller, uint8_t aid) {
 void UpdateSub(uint32_t controller) {
     const uint32_t sub = CurrentSub(controller);
     const NetplayLobby::Group& group = NetplayLobby::Current();
-    Memory::Write8(sub + kSubSuspended, NetplayLobby::Suspended() ? 1 : 0);
+    Memory::Write8(sub + kSubSuspended, NetplayLobby::Suspended() && !g_watchedRoomPage ? 1 : 0);
     if (group.id == 0 || group.aids == 0) {
         Memory::Write32(sub + kSubConnectionCount, 0);
         Memory::Write32(sub + kSubPlayerCount, 0);
@@ -669,12 +672,28 @@ void RaceRoomFrame(CpuContext* ctx, uint32_t section) {
     // gets that Start as if from the host: the ROOM packet "start" (VS) in ROOMHandler's received
     // packet of the host's aid (+0x38 + aid * 4), every frame until the page leaves (after 3 s, so a
     // real Start, which closes the room too, goes first). Changing the section straight to the vote
-    // instead crashed in the vote's driver models (f5-b): the page's own way sets them up.
+    // instead crashed in the vote's driver models (f5-b): the page's own way sets them up. The room
+    // page section after a GP (0x56) too: a newcomer that watched a race comes back there.
     static uint32_t closedFrames = 0;
     const uint32_t top = TopPage();
     const bool waiting = friendRoom && !linked && members >= 2 && group.myAid != group.hostAid &&
-                         section == kSectionWifi && top && Memory::Read32(top + kPageId) == kPageFriendRoom &&
-                         NetplayLobby::Suspended();
+                         (section == kSectionWifi || section == kSectionFriendRoomPage) && top &&
+                         Memory::Read32(top + kPageId) == kPageFriendRoom && NetplayLobby::Suspended();
+    // A newcomer that watched a friend room's race comes back to the room page section (0x56; it has
+    // no racer yet for the vote). Its first page, FriendRoomWaiting (0x9B, AfterControlUpdate
+    // 0x805DD7C4), waits there while the sub says the room is suspended (+0x53, the room at its vote:
+    // it asks to resume matching), and the room's vote waited for this newcomer until the room broke
+    // up (watch-fr-i). Until the room page shows, its sub says open: the page goes on to the room page,
+    // where the room's Start comes as for any newcomer (above), then the racer pages and the vote.
+    {
+        static bool roomPageSeen = false;
+        const uint32_t topId = top ? Memory::Read32(top + kPageId) : 0;
+        if (section != kSectionFriendRoomPage || linked || !friendRoom) roomPageSeen = false;
+        else if (topId == kPageFriendRoomManager || topId == kPageFriendRoom) roomPageSeen = true;
+        const bool hold = friendRoom && !linked && section == kSectionFriendRoomPage && !roomPageSeen;
+        if (hold && !g_watchedRoomPage) RT_LOGF("netplay", "wfc: back from watching: the room page's wait lets this newcomer on\n");
+        g_watchedRoomPage = hold;
+    }
     closedFrames = waiting ? closedFrames + 1 : 0;
     const uint32_t roomHandler = Memory::Read32(kRoomHandler);
     if (closedFrames >= 180 && group.hostAid < NetplayLobby::kMaxAids && GuestRam(roomHandler)) {
@@ -683,18 +702,19 @@ void RaceRoomFrame(CpuContext* ctx, uint32_t section) {
         // settings come with the host's Start anyway, and its next vote is the right one).
         Memory::Write32(roomHandler + kRoomRecvPackets + group.hostAid * 4, 1u << 24 | (Netplay::WfcFriendMode() & 0xFF) << 8 | 0x7Fu);
     }
-    // A newcomer waiting on its search page while the room races watches the race (Netplay::WfcWatch;
-    // MKW100_NETPLAY_NO_WATCH=1: not), after 5 s there so the globe shows the room's bubbles (their
-    // animation waits for a full room, which a racing room's few players never make: play-test
-    // 17.12). The live view's waiting page then covers the catch-up. The race room refuses while no
-    // race runs, or once it is too far along (MKW100_NETPLAY_WATCH_LATEST), so it asks again every
-    // few seconds. Not yet in friend rooms (MKW100_NETPLAY_FRIEND_WATCH=1 for tests): after the
-    // race the watcher's friend room pages (section 0x56) stay on FriendRoomWaiting (page 0x9B) while
-    // the room is at its vote, so it never got the room's Start (watch-fr-c, watch-fr-d: the host's
-    // vote waited for it until the room timed out). A friend room's newcomer waits on its room page.
+    // A newcomer waiting on its search page (or a friend room's page) while the room races watches the
+    // race (Netplay::WfcWatch; MKW100_NETPLAY_NO_WATCH=1: not; MKW100_NETPLAY_FRIEND_WATCH=0: not in
+    // friend rooms), after 5 s there so the globe shows the room's bubbles (their animation waits for
+    // a full room, which a racing room's few players never make: play-test 17.12). The live view's
+    // waiting page then covers the catch-up. The race room refuses while no race runs, or once it is
+    // too far along (MKW100_NETPLAY_WATCH_LATEST), so it asks again every few seconds. A friend room's
+    // watcher comes back to its room page after the race (see above).
     {
         static const bool noWatch = std::getenv("MKW100_NETPLAY_NO_WATCH") != nullptr;
-        static const bool friendWatch = std::getenv("MKW100_NETPLAY_FRIEND_WATCH") != nullptr;
+        static const bool friendWatch = [] {
+            const char* text = std::getenv("MKW100_NETPLAY_FRIEND_WATCH");
+            return !text || text[0] != '0';
+        }();
         static std::chrono::steady_clock::time_point onPageSince{}, lastAsk{};
         const uint32_t topId = top ? Memory::Read32(top + kPageId) : 0;
         const bool onPage = section == kSectionWifi && (topId == kPageGlobeSearch || (friendRoom && friendWatch && topId == kPageFriendRoom));

@@ -627,12 +627,19 @@ friend room's page) until the race was over. Now it watches the race:
   - **Diagnostic**: "watch: N updates in the race scene: stage S, ..." every 2 s while a watcher's race
     has not run yet (the play-test's never left stage 0, while the PC ran 3 games at 15-27 frames/s
     after a controller was plugged in).
-- **Not in friend rooms yet** (`MKW100_NETPLAY_FRIEND_WATCH=1` turns it on for tests): after the
-  watched race the watcher's friend room pages (section 0x56) stay on `FriendRoomWaiting` (page 0x9B)
-  while the room is at its vote (racers coming back after a GP pass it at once), so the Start never
-  reaches it; the host's vote waited for it until the race room timed out ("nothing heard for 30 s",
-  watch-fr-c, watch-fr-d). Going straight to the vote crashed before (f5-b). A friend room's newcomer
-  waits on its room page as before (watch-fr-e: it raced races 3 and 4 of the GP, 3 races agree).
+- **Friend rooms** (since 17.12; `MKW100_NETPLAY_FRIEND_WATCH=0`: not, the newcomer waits on its
+  room page as before): a newcomer on the room page while the room races watches it the same way.
+  It has no racer yet, so after the race it goes back to the room page section (0x56), not straight to
+  the vote (that crashed in the vote's driver models, f5-b). There the first page,
+  `FriendRoomWaiting` (0x9B, `AfterControlUpdate` 0x805DD7C4, state 2), waits while the controller
+  sub says the room is suspended (+0x53; the room at its vote) and asks to resume matching, while the
+  room's vote (its page 0x50) waits for every game in the room: both waited until the room broke up
+  (watch-fr-c, watch-fr-d, watch-fr-i). Until the room page shows, the newcomer's sub now says the
+  room is open, so the page goes on to the room page, which gets the room's Start as any late
+  newcomer's does (netplay_wfc.cpp `RaceRoomFrame`), then the racer pages and the vote. The room's
+  mode the watched race had stays after the watch (`NetplayWatchRoomClose`), so a battle room's
+  newcomer goes to the battle vote. watch-fr-j (2-lap GP, 12 racers): watched race 2 (agreed to
+  7200), room page, Start, racer pages, vote, raced race 3 (3 races agree).
 
 ## Plan: the game's own online menus (from 03.12.2026)
 
