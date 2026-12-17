@@ -71,6 +71,8 @@ enum class Kind : uint8_t {
     Watch = 17,    // client -> relay during a race: watch it (JoinBody, as Join). Welcome (count 0: no slot
                    // of its own), then Start (slot: the human it watches) and every human's input from race
                    // frame 0; Refuse when no race runs. Its Pings carry its ack; it holds nobody up.
+    Echo = 18,     // relay -> client, about once a second: newest = the relay's clock in ms; the client
+                   // sends it straight back (its token), so the relay knows its round trip (auto delay)
 };
 
 // Ping.count: where the sending game is (the room shows it, and the relay reopens the room once no

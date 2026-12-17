@@ -26,14 +26,18 @@ namespace {
 void Usage(std::FILE* to) {
     std::fprintf(to,
                  "usage: mkw100-server [--port PORT] [--rooms FIRST-LAST] [--log FILE] [--friends FILE]\n"
-                 "                     [--slow-kick PERCENT:SECONDS]\n"
+                 "                     [--slow-kick PERCENT:SECONDS] [--max-delay FRAMES] [--no-watching]\n"
                  "  --port PORT         the lobby's UDP port (default %u)\n"
                  "  --rooms FIRST-LAST  the race rooms' UDP ports, one a group (default %u-%u)\n"
                  "  --log FILE          also append the log to FILE\n"
                  "  --friends FILE      keep which game owns each friend code in FILE (else until the\n"
                  "                      server stops)\n"
                  "  --slow-kick P:S     drop a player whose game alone holds a race under P%% of full\n"
-                 "                      speed for S seconds (e.g. 50:30; default off)\n",
+                 "                      speed for S seconds (e.g. 50:30; default off)\n"
+                 "  --max-delay FRAMES  raise a race's input delay for far-away players up to this many\n"
+                 "                      race frames (default 12; 0: always the host's delay)\n"
+                 "  --no-watching       newcomers wait for the next race instead of watching the one\n"
+                 "                      that runs\n",
                  unsigned(NetplayLobby::kDefaultPort), unsigned(NetplayLobby::kDefaultRoomPort),
                  unsigned(NetplayLobby::kDefaultRoomPort + NetplayLobby::kDefaultRoomPorts - 1));
 }
@@ -85,6 +89,17 @@ int main(int argc, char** argv) {
                 return 2;
             }
             NetplayRelay::SetSlowKick(uint32_t(percent), uint32_t(seconds));
+        } else if (arg == "--max-delay" && hasValue) {
+            const std::string value = argv[++i];
+            char* end = nullptr;
+            const unsigned long frames = std::strtoul(value.c_str(), &end, 10);
+            if (value.empty() || *end != '\0' || frames > 60) {
+                std::fprintf(stderr, "mkw100-server: --max-delay takes race frames from 0 (off) to 60, e.g. 12\n");
+                return 2;
+            }
+            NetplayRelay::SetMaxDelay(uint32_t(frames));
+        } else if (arg == "--no-watching") {
+            NetplayRelay::SetWatching(false);
         } else if (arg == "--friends" && hasValue) {
             NetplayLobby::SetFriendKeysFile(argv[++i]);
         } else if (arg == "-h" || arg == "--help") {

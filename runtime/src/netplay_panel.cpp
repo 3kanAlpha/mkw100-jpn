@@ -64,6 +64,7 @@ int g_character = 0x16;  // Funky Kong
 int g_vehicle = 0x17;    // Flame Runner
 int g_port = Netplay::kPanelDefaultPort;
 bool g_thisPcOnly = false;
+bool g_hostWatching = true;  // newcomers watch a race in progress (NetplayRelay::SetWatching)
 std::array<char, 96> g_join{};
 int g_courseIndex = 0;   // into kCourses, or kRandomCourse
 int g_racers = 12;
@@ -84,6 +85,7 @@ void LoadChoices() {
     if (g_vehicle % 3 != kCharacterWeight[size_t(g_character)]) g_vehicle = g_vehicle - g_vehicle % 3 + kCharacterWeight[size_t(g_character)];
     if (config.netplayPort && *config.netplayPort >= 1024 && *config.netplayPort <= 65535) g_port = int(*config.netplayPort);
     g_thisPcOnly = config.netplayThisPcOnly.value_or(false);
+    g_hostWatching = config.netplayWatching.value_or(true);
     std::snprintf(g_join.data(), g_join.size(), "%s", config.netplayJoin.value_or("").c_str());
     if (config.netplayCourse) {
         g_courseIndex = kRandomCourse;
@@ -151,7 +153,7 @@ void DrawHostJoin() {
         ImGui::Checkbox("Only this PC (two game windows, for testing)", &g_thisPcOnly);
         ImGui::SetNextItemWidth(220);
         ImGui::SliderInt("Input delay (race frames)", &g_delay, 1, 10, "%d", ImGuiSliderFlags_AlwaysClamp);
-        ImGui::TextDisabled("About the slowest player's ping in ms / 17, plus 1. 4 suits most.");
+        ImGui::TextDisabled("The least it is: the room raises it for players far away (their round trips).");
         ImGui::SetNextItemWidth(220);
         ImGui::SliderInt("Drop a player holding the race under", &g_slowPercent, 0, 90, g_slowPercent == 0 ? "never" : "%d%% speed",
                          ImGuiSliderFlags_AlwaysClamp);
@@ -160,6 +162,7 @@ void DrawHostJoin() {
             ImGui::SliderInt("for (seconds)", &g_slowSeconds, 10, 120, "%d s", ImGuiSliderFlags_AlwaysClamp);
         }
         ImGui::TextDisabled("Every racer runs at the slowest game's speed. Your own game is never dropped.");
+        ImGui::Checkbox("Newcomers watch the race in progress (else they wait for the next)", &g_hostWatching);
         if (ImGui::Button("Open the room", ImVec2(200, 0))) {
             SavePlayer();
             RuntimeConfigFile::WriteSetting("netplay", "port", std::to_string(g_port));
@@ -168,6 +171,8 @@ void DrawHostJoin() {
             RuntimeConfigFile::WriteSetting("netplay", "slow_kick_percent", std::to_string(g_slowPercent));
             RuntimeConfigFile::WriteSetting("netplay", "slow_kick_seconds", std::to_string(g_slowSeconds));
             NetplayRelay::SetSlowKick(uint32_t(g_slowPercent), uint32_t(g_slowSeconds));
+            RuntimeConfigFile::WriteSetting("netplay", "watching", g_hostWatching ? "true" : "false");
+            NetplayRelay::SetWatching(g_hostWatching);
             Netplay::PanelHost(uint16_t(g_port), g_thisPcOnly, uint32_t(g_delay), Player());
         }
         ImGui::Spacing();

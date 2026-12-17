@@ -91,6 +91,12 @@ constexpr auto kDropStall = std::chrono::seconds(5);       // MKW100_NETPLAY_DRO
 // Longer than kDropStall: loading can hold the game thread for seconds.
 constexpr auto kDropLoading = std::chrono::seconds(15);
 constexpr auto kDropRepeat = std::chrono::seconds(1);     // Drop again, for a lost datagram
+// Auto input delay (NetplayRelay::SetMaxDelay): every client but tools and watchers gets an Echo this
+// often; its round trip is the lowest of the last kEchoSamples (a game busy loading answers late).
+constexpr auto kEchoInterval = std::chrono::seconds(1);
+constexpr size_t kEchoSamples = 8;
+constexpr uint32_t kDelayMarginMs = 25;  // a frame's phase and some jitter, past the two half round trips
+constexpr uint32_t kDefaultMaxDelay = 12;
 
 struct Entry {
     uint32_t frame = kNoFrame;
@@ -111,6 +117,8 @@ struct Client {
     std::array<char, kNameBytes> name{};  // a watcher's (a member's is in members_)
     bool watchDiffers = false;      // a watcher's race differed from the racers' (logged once)
     uint32_t raceSlot = kNoFrame;   // its first slot in the last race (kNoFrame: it was not in it)
+    std::deque<uint32_t> rttMs;     // its last Echo round trips
+    Clock::time_point lastEcho{};
     Where where = Where::Room;
     Clock::time_point lastHeard{};
     uint64_t bytesIn = 0, bytesOut = 0;  // since the last traffic line
@@ -208,6 +216,28 @@ uint32_t EnvNumber(const char* name) {
     return text ? uint32_t(std::max(std::atol(text), 0L)) : 0u;
 }
 
+// NetplayRelay::SetWatching, or MKW100_NETPLAY_ROOM_WATCH until it is called.
+std::atomic<bool> g_roomWatching{true};
+std::atomic<bool> g_roomWatchingSet{false};
+bool WatchingSetting() {
+    if (!g_roomWatchingSet.load()) {
+        if (const char* text = std::getenv("MKW100_NETPLAY_ROOM_WATCH"); text && *text) return text[0] != '0';
+    }
+    return g_roomWatching.load();
+}
+
+// NetplayRelay::SetMaxDelay, or MKW100_NETPLAY_MAX_DELAY until it is called.
+std::atomic<uint32_t> g_maxDelay{kDefaultMaxDelay};
+std::atomic<bool> g_maxDelaySet{false};
+uint32_t MaxDelaySetting() {
+    if (!g_maxDelaySet.load()) {
+        if (const char* text = std::getenv("MKW100_NETPLAY_MAX_DELAY"); text && *text) {
+            return std::min<uint32_t>(uint32_t(std::strtoul(text, nullptr, 10)), 60u);
+        }
+    }
+    return g_maxDelay.load();
+}
+
 // NetplayRelay::SetSlowKick, or MKW100_NETPLAY_SLOW_KICK=PERCENT:SECONDS until it is called.
 std::atomic<uint32_t> g_slowPercent{0}, g_slowSeconds{30};
 std::atomic<bool> g_slowSet{false};
@@ -236,6 +266,9 @@ public:
           tokens_(std::random_device{}()) {
         slowSince_.assign(kSlots, Clock::time_point{});
         SlowKickSettings(slowPercent_, slowSeconds_);
+        maxDelay_ = MaxDelaySetting();
+        watching_ = WatchingSetting();
+        if (!watching_) RT_LOGF("netplay-relay", "newcomers wait for the next race (no watching)\n");
         if (slowPercent_) {
             RT_LOGF("netplay-relay", "slow players: one that alone holds the race under %u%% speed for %u s is dropped\n",
                     slowPercent_, slowSeconds_);
@@ -272,6 +305,7 @@ public:
             DropGone(now);
             DropStalled(now);
             SlowKick(now);
+            Echo(now);
             if (started_ && reopenAsked_ != Clock::time_point{}) {
                 bool racing = false;
                 for (const Client& client : clients_) {
@@ -446,6 +480,14 @@ private:
         case Kind::StartAck:
             if (header.race == race_) client->startAcked = true;
             break;
+        case Kind::Echo: {
+            const uint32_t rtt = NowMs() - header.newest;
+            if (rtt < 5000) {
+                client->rttMs.push_back(rtt);
+                if (client->rttMs.size() > kEchoSamples) client->rttMs.pop_front();
+            }
+            break;
+        }
         case Kind::Ping: {
             const Where where = Where(std::min<uint32_t>(header.count, uint32_t(Where::Room)));
             if (where != client->where) {
@@ -634,6 +676,7 @@ private:
             for (uint32_t slot = clients_[i].first; slot < clients_[i].first + clients_[i].count; ++slot) owner_[slot] = int(i);
         }
         if (humans == 0) return;
+        body.delay = uint8_t(AutoDelay(body.delay));
         body.humans = uint16_t(humans);
         body.textLength = uint16_t(text);
         body.seriesLength = uint16_t(series);
@@ -655,6 +698,59 @@ private:
         started_ = true;
         lastStart_ = Clock::time_point{};
         RT_LOGF("netplay-relay", "the host started the race with %u humans; the room is closed\n", humans);
+    }
+
+    // The relay's clock for Echo, in ms (wraps after 49 days; only differences count).
+    static uint32_t NowMs() {
+        return uint32_t(std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count());
+    }
+
+    // Every game in the room or the race gets an Echo about once a second; it sends it straight back.
+    void Echo(Clock::time_point now) {
+        if (!maxDelay_) return;
+        for (Client& client : clients_) {
+            if (client.tool || client.watcher || client.left || now - client.lastEcho < kEchoInterval) continue;
+            client.lastEcho = now;
+            const Header header = MakeHeader(Kind::Echo, client.first, 0, NowMs(), kNoFrame, client.token);
+            Send(client, &header, sizeof(header));
+        }
+    }
+
+    // A client's round trip to the relay: the lowest of its last Echoes (kNoFrame: none yet).
+    static uint32_t RoundTrip(const Client& client) {
+        if (client.rttMs.empty()) return kNoFrame;
+        return *std::min_element(client.rttMs.begin(), client.rttMs.end());
+    }
+
+    // The input delay for this race (HandleStart, the slots already closed up): a human's input for
+    // race frame f + delay leaves its game at frame f and reaches another's through the relay in about
+    // half of each one's round trip, which must fit in the delay's frames. So the two slowest round
+    // trips decide it, never below the host's own delay, at most maxDelay_.
+    uint32_t AutoDelay(uint32_t hostDelay) {
+        if (!maxDelay_) return hostDelay;
+        uint32_t slowest = 0, second = 0, slowSlot = kNoFrame, secondSlot = kNoFrame;
+        std::string trips;
+        for (const Client& client : clients_) {
+            if (client.tool || client.watcher || client.count == 0) continue;
+            const uint32_t rtt = RoundTrip(client);
+            if (rtt == kNoFrame) continue;
+            if (trips.size() < 160) trips += (trips.empty() ? "" : ", ") + std::to_string(client.first) + ": " + std::to_string(rtt) + " ms";
+            if (rtt > slowest) {
+                second = slowest, secondSlot = slowSlot;
+                slowest = rtt, slowSlot = client.first;
+            } else if (rtt > second) {
+                second = rtt, secondSlot = client.first;
+            }
+        }
+        if (trips.empty()) return hostDelay;
+        const uint32_t needMs = (slowest + second) / 2 + kDelayMarginMs;
+        const uint32_t frames = (needMs * 60 + 999) / 1000;
+        const uint32_t delay = std::max(hostDelay, std::min(frames, std::max(maxDelay_, hostDelay)));
+        RT_LOGF("netplay-relay", "round trips to the room (slot: ms) %s; input delay %u race frames%s\n", trips.c_str(), delay,
+                delay != hostDelay ? (" (the host's " + std::to_string(hostDelay) + ", raised for slots " + std::to_string(slowSlot) +
+                                      (secondSlot != kNoFrame ? " and " + std::to_string(secondSlot) : std::string()) + ")").c_str()
+                                   : "");
+        return delay;
     }
 
     void Refuse(const sockaddr_in& to, bool lagged, const std::string& reason) {
@@ -795,6 +891,10 @@ private:
         }
         if (body.build != 0 && (body.build != options_.build || body.pack != options_.pack)) {
             Refuse(from, lagged, "this game's MKW100 build or pack differs from the host's");
+            return;
+        }
+        if (!watching_) {
+            Refuse(from, lagged, "this room does not show its races to newcomers; wait for the next one");
             return;
         }
         if (!started_ || reopenAsked_ != Clock::time_point{}) {
@@ -1200,6 +1300,8 @@ private:
     std::vector<Clock::time_point> slowSince_;  // since when each human holds the race back ({}: not)
     Clock::time_point lastSlowSample_{};
     uint32_t slowPercent_ = 0, slowSeconds_ = 30;
+    uint32_t maxDelay_ = kDefaultMaxDelay;
+    bool watching_ = true;
     bool raceStarted_ = false;
     uint32_t lagMs_, lossPercent_;
     Clock::duration dropStall_;
@@ -1252,6 +1354,16 @@ void NetplayRelay::Stop() {
     g_relay = nullptr;
     Close(g_socket);
     g_socket = kNoSocket;
+}
+
+void NetplayRelay::SetWatching(bool on) {
+    NetplayRelayDetail::g_roomWatching.store(on);
+    NetplayRelayDetail::g_roomWatchingSet.store(true);
+}
+
+void NetplayRelay::SetMaxDelay(uint32_t frames) {
+    NetplayRelayDetail::g_maxDelay.store(std::min(frames, 60u));
+    NetplayRelayDetail::g_maxDelaySet.store(true);
 }
 
 void NetplayRelay::SetSlowKick(uint32_t percent, uint32_t seconds) {

@@ -179,6 +179,10 @@ bool g_netplayBarrierPassed = false;
 uint32_t g_netplayFirstFrame = UINT32_MAX;
 uint32_t g_netplayLastFrame = UINT32_MAX;  // last race frame resolved
 uint64_t g_netplayWaits = 0, g_netplayWaitUs = 0, g_netplayMaxWaitUs = 0, g_netplayFrames = 0;
+// Since the last 600-frame note: the wait each human's input held this game (the slot that came
+// last), and when the note was, for the log (online tests: whose input came late, the real speed).
+std::vector<uint64_t> g_netplaySlotWaitUs;
+std::chrono::steady_clock::time_point g_netplayNoteAt{};
 uint8_t g_netplayRace = 0;  // through a host: the room's race number (Start gives it)
 
 constexpr uint32_t kNetplaySectionMgr = 0x809C1E38;  // SectionMgr*: curSection at +0 (its id at +0)
@@ -461,6 +465,11 @@ void NetplayReceiveAll() {
             continue;
         }
         switch (header.kind) {
+        case NetplayKind::Echo: {  // through a host: straight back, for its round trip (auto input delay)
+            const NetplayHeader echo = NetplayMakeHeader(NetplayKind::Echo, 0, header.newest);
+            NetplaySendTo(&echo, int(sizeof(echo)));
+            break;
+        }
         case NetplayKind::Refuse:  // through a host: the host closed the room (the in-game room ends after this race)
             if (g_room.open && g_room.error.empty()) {
                 g_room.error = std::string(reinterpret_cast<const char*>(body), bodySize);
@@ -670,8 +679,10 @@ void NetplayResolve(uint32_t frame) {
     auto lastNote = start;
     NetplayReceiveAll();
     bool waited = false;
+    uint32_t lastMissing = UINT32_MAX;
     for (uint32_t missing = NetplayMissing(frame); missing != UINT32_MAX; missing = NetplayMissing(frame)) {
         waited = true;
+        lastMissing = missing;
         const auto now = std::chrono::steady_clock::now();
         if (now - lastNote > std::chrono::seconds(5)) {
             lastNote = now;
@@ -702,13 +713,36 @@ void NetplayResolve(uint32_t frame) {
         ++g_netplayWaits;
         g_netplayWaitUs += us;
         if (us > g_netplayMaxWaitUs) g_netplayMaxWaitUs = us;
+        if (lastMissing != UINT32_MAX) {
+            if (g_netplaySlotWaitUs.size() <= lastMissing) g_netplaySlotWaitUs.resize(lastMissing + 1, 0);
+            g_netplaySlotWaitUs[lastMissing] += us;
+        }
     }
     ++g_netplayFrames;
+    if (g_netplayFrames == 1) g_netplayNoteAt = std::chrono::steady_clock::now();
     if (g_netplayFrames % 600 == 0) {
-        RT_LOGF("netplay", "race frame %u: %llu frames, waited on %llu, mean wait %.2f ms, max %.2f ms\n", frame,
-                (unsigned long long)g_netplayFrames, (unsigned long long)g_netplayWaits,
+        // The real speed since the last note, and the humans whose input this game waited for most.
+        const auto now = std::chrono::steady_clock::now();
+        const double seconds = std::chrono::duration<double>(now - g_netplayNoteAt).count();
+        g_netplayNoteAt = now;
+        std::vector<std::pair<uint64_t, uint32_t>> slots;
+        for (uint32_t slot = 0; slot < g_netplaySlotWaitUs.size(); ++slot) {
+            if (g_netplaySlotWaitUs[slot]) slots.emplace_back(g_netplaySlotWaitUs[slot], slot);
+        }
+        std::sort(slots.rbegin(), slots.rend());
+        std::string most;
+        for (size_t i = 0; i < slots.size() && i < 3; ++i) {
+            char text[48];
+            std::snprintf(text, sizeof(text), "%sslot %u %.1f s", i ? ", " : "; waited most for ", slots[i].second,
+                          double(slots[i].first) / 1e6);
+            most += text;
+        }
+        g_netplaySlotWaitUs.assign(g_netplaySlotWaitUs.size(), 0);
+        RT_LOGF("netplay", "race frame %u: %llu frames, waited on %llu, mean wait %.2f ms, max %.2f ms; %.0f race frames/s%s\n",
+                frame, (unsigned long long)g_netplayFrames, (unsigned long long)g_netplayWaits,
                 g_netplayWaits ? double(g_netplayWaitUs) / double(g_netplayWaits) / 1000.0 : 0.0,
-                double(g_netplayMaxWaitUs) / 1000.0);
+                double(g_netplayMaxWaitUs) / 1000.0, seconds > 0 ? (g_netplayFrames == 600 ? 599 : 600) / seconds : 0.0,
+                most.c_str());
     }
     g_netplayLastFrame = frame;
 }
@@ -1095,7 +1129,10 @@ void NetplayApplyStart(const uint8_t* data, size_t size) {
         g_netplayVr[slot] = vrs ? uint32_t(vr[0]) | (uint32_t(vr[1]) << 8) | (uint32_t(vr[2]) << 16) | (uint32_t(vr[3]) << 24) : 0;
     }
     g_netplayHumans = body.humans;
-    if (!g_netplayDelayGiven) g_netplayDelay = std::min<uint32_t>(body.delay, kNetplayMaxDelay);
+    // Through a host, the Start's delay holds for every game, the host's too: the relay may have
+    // raised the host's for players far away (its round trips; delay-c: the host kept its 4 while the
+    // other game raced with 7, and that one waited on the host's input).
+    if (!g_netplayDelayGiven || g_netplayRelay) g_netplayDelay = std::min<uint32_t>(body.delay, kNetplayMaxDelay);
     for (const std::string& arg : BootRace::SetupArguments()) race += " " + arg;
     RT_LOGF("netplay", "the host started the race: %u humans, input delay %u,%s\n", g_netplayHumans, g_netplayDelay, race.c_str());
     NetplayKeepaliveArm(true);
@@ -1115,6 +1152,7 @@ void NetplayResetRace() {
     g_netplayDropFrom.fill(UINT32_MAX);
     g_netplayHumans = 0;
     g_netplayWaits = g_netplayWaitUs = g_netplayMaxWaitUs = g_netplayFrames = 0;
+    g_netplaySlotWaitUs.clear();
 }
 
 // Where this game is, for the relay's room (and its reopening after a race).
@@ -1333,6 +1371,11 @@ void NetplayRoomHandle(const uint8_t* data, size_t size) {
     const size_t bodySize = size - sizeof(reply);
     g_room.lastHeard = NetplayClock::now();
     switch (reply.kind) {
+    case NetplayKind::Echo: {  // straight back, for this game's round trip (auto input delay)
+        const NetplayHeader echo = NetplayMakeHeader(NetplayKind::Echo, 0, reply.newest);
+        NetplaySendTo(&echo, int(sizeof(echo)));
+        break;
+    }
     case NetplayKind::Refuse:
         g_room.error = std::string(reinterpret_cast<const char*>(body), bodySize);
         RT_LOGF("netplay", "the host: %s\n", g_room.error.c_str());

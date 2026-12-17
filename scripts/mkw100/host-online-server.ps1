@@ -9,6 +9,11 @@ param(
     # Drop a player whose game alone holds a race under PERCENT of full speed for SECONDS, e.g. '50:30'.
     # Lockstep runs every racer at the slowest game's speed. '0' (the default): off.
     [string]$SlowKick = '0',
+    # The most race frames a race's input delay is raised to for players far from the server (their
+    # round trips, measured in the room). 0: always the host game's own delay (4).
+    [ValidateRange(0, 60)][int]$MaxDelay = 12,
+    # Newcomers wait for the next race instead of watching the one that runs.
+    [switch]$NoWatching,
     [string]$InstallRoot
 )
 $ErrorActionPreference = 'Stop'
@@ -87,10 +92,22 @@ if ($SlowKick -and $SlowKick -ne '0') {
 } else {
     Write-Host 'Slow players: never dropped (-SlowKick 50:30 drops one holding a race under 50% for 30 s).'
 }
+if ($MaxDelay -gt 0) {
+    Write-Host "Input delay: raised for far-away players, up to $MaxDelay race frames ($([int]($MaxDelay * 1000 / 60)) ms; -MaxDelay changes it)."
+} else {
+    Write-Host 'Input delay: always 4 race frames (-MaxDelay 0).'
+}
+if ($NoWatching) {
+    Write-Host 'Newcomers: wait for the next race (-NoWatching).'
+} else {
+    Write-Host 'Newcomers: watch the race that runs, then join the next (-NoWatching: they wait instead).'
+}
 Write-Host "Log: $log"
 Write-Host 'Close this window to stop the server.' -ForegroundColor Cyan
 Write-Host ''
 $serverArgs = @('--port', $Port, '--rooms', $Rooms, '--log', $log, '--friends', (Join-Path (Split-Path $log -Parent) 'mkw100-friends.txt'))
 if ($SlowKick -and $SlowKick -ne '0') { $serverArgs += @('--slow-kick', $SlowKick) }
+$serverArgs += @('--max-delay', $MaxDelay)
+if ($NoWatching) { $serverArgs += '--no-watching' }
 & $exe @serverArgs
 exit $LASTEXITCODE

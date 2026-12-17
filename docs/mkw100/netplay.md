@@ -171,6 +171,18 @@ frame waits for the slowest round trip to the host minus `delay` race frames (16
 of thumb: delay = ping in ms / 16.7 + 1, so 3 on a LAN, 4-5 at 50 ms, 7 at 100 ms. A higher delay
 makes the race smoother and the controls later.
 
+**Automatic input delay** (since 17.12.2026): the host's delay (the panel's, or 4 in the online
+pages' rooms) is the least; the relay raises it at each start for the players far away. About once a
+second it sends every game in the room or the race an Echo (`Kind::Echo`, its clock in ms); the game
+sends it straight back, and the relay keeps the lowest of each game's last 8 round trips (a game busy
+loading answers late). A human's input for race frame f + delay leaves its game at frame f and
+reaches another game through the relay in about half of each one's round trip, so the two slowest
+round trips decide it: delay = ((rtt1 + rtt2) / 2 + 25 ms) / 16.7 ms, rounded up, at most 12 race
+frames (`NetplayRelay::SetMaxDelay`, the server's `--max-delay`, `Host-OnlineServer.cmd -MaxDelay`,
+`MKW100_NETPLAY_MAX_DELAY`; 0 keeps the host's). The relay logs each start's round trips and the
+delay. Each game's 600-frame line adds its real speed and the humans it waited for most ("waited most
+for slot N x s"), so an online test's logs show whose input came late.
+
 **Bandwidth** (the relay logs its traffic every 10 s: `[netplay-relay] race N frames/s; in ... out ...`):
 
 Each player sends one datagram per race frame with its last 16 frames of input (340 bytes). It
@@ -601,6 +613,9 @@ friend room's page) until the race was over. Now it watches the race:
     view's `LiveViewWaiting` (page 0x93) leaves for its HUD a second in unless Raceinfo's spectating
     flag is set (`AfterControlUpdate`, 0x8064A298). A watcher keeps it until its replay is live.
     live-h: the page held through 35 s of catch-up (5123 frames, 145 frames/s), then the HUD.
+  - **The host's choice**: `NetplayRelay::SetWatching(false)` (the server's `--no-watching`,
+    `Host-OnlineServer.cmd -NoWatching`, the panel's "Newcomers watch the race in progress",
+    `MKW100_NETPLAY_ROOM_WATCH=0`) refuses every watcher; newcomers wait as before.
   - **Too late to watch**: the relay refuses a watcher once the race is past 90 s
     (`MKW100_NETPLAY_WATCH_LATEST`, race frames; 60 s at first, but reaching the globe takes about a
     minute after the race starts, and live-l's newcomer came at 62 s): the replay runs about 2.5x the

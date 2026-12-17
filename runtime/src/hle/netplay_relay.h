@@ -37,6 +37,18 @@ uint32_t ClientsKnowUpTo();
 // after the race. percent 0: off (the default; MKW100_NETPLAY_SLOW_KICK=PERCENT:SECONDS sets it too).
 void SetSlowKick(uint32_t percent, uint32_t seconds);
 
+// Input delay, for every room opened from now on (the server's --max-delay): at each start the room
+// raises the host's input delay so that the slowest two players' input still comes in time (their
+// round trips to the room, measured about once a second, the lowest of the last few), up to
+// `frames` race frames. 0: the host's delay as it is. Default 12 (MKW100_NETPLAY_MAX_DELAY sets it
+// too, until this is called).
+void SetMaxDelay(uint32_t frames);
+
+// Newcomers who come while a race runs watch it (Kind::Watch), for every room opened from now on
+// (the server's --no-watching: not; they wait for the next race). On by default
+// (MKW100_NETPLAY_ROOM_WATCH=0 turns it off too, until this is called).
+void SetWatching(bool on);
+
 // The online lobby's rooms: the same relay, each on its own port and thread, as many as it likes
 // (Start/Stop above are the host's game's one room).
 class Room;
