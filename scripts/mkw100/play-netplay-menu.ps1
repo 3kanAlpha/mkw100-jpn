@@ -20,6 +20,7 @@
 #   .\scripts\mkw100\play-netplay-menu.ps1 -Windows 1 -Bot friend-join
 #   .\scripts\mkw100\play-netplay-menu.ps1 -Windows 1 -Bot friend-host [-StartPlayers N] [-Mode 0-3]
 #   .\scripts\mkw100\play-netplay-menu.ps1 -Windows 1 -Bot friend-host -FakePlayers 21 -ShowFakes
+#   .\scripts\mkw100\play-netplay-menu.ps1 -Windows 1 -Bot friend-late [-Mode 0-3]
 #
 # -Bot friend-join / friend-host (set -OnlinePages): a friend for the friend pages. Your window and the
 #               bot keep their saves between runs (build-logs/netplay/friend-saves), so friend codes
@@ -29,6 +30,10 @@
 #               friend-join: the bot joins your room once you open one (Friends > Create Room).
 #               friend-host: the bot opens a room; join it from your friend list. It starts once the
 #               room has -StartPlayers players, with mode -Mode, and again after each GP.
+#               friend-late: the bot opens a room, a second bot joins it, and they race a GP without
+#               you. The script beeps twice when their race starts; join then (your friend list >
+#               the bot > Join): you come in mid-race, watch it, then pick your racer and join the
+#               GP's next race. (Not with -Lobby.)
 #
 # -OnlinePages: the Nintendo WFC button opens the game's own online pages on MKW100's online
 #               (MKW100_NETPLAY_WFC=1, netplay_wfc.cpp) instead of the online panel.
@@ -62,7 +67,7 @@
 param(
     [string]$Name = '',
     [ValidateRange(0, 4)][int]$Windows = 2,
-    [ValidateSet('none', 'join', 'host', 'worldwide', 'worldwide-late', 'friend-join', 'friend-host')][string]$Bot = 'none',
+    [ValidateSet('none', 'join', 'host', 'worldwide', 'worldwide-late', 'friend-join', 'friend-host', 'friend-late')][string]$Bot = 'none',
     # -Bot friend-host: the bot starts its room once it has this many players (the lobby's totals).
     [ValidateRange(2, 24)][int]$StartPlayers = 2,
     # -Bot friend-*: the bot's friend room mode (0 VS, 1 team VS, 2 balloon battle, 3 coin battle).
@@ -89,11 +94,15 @@ $worldwide = $Bot -like 'worldwide*'
 $friendBot = $Bot -like 'friend-*'
 if ($FakePlayers -gt 0 -and !$worldwide -and !$friendBot) { throw '-FakePlayers needs -Bot worldwide, worldwide-late, friend-join or friend-host' }
 if ($ShowFakes -and $FakePlayers -eq 0) { throw '-ShowFakes needs -FakePlayers' }
+# friend-late: the bot hosts as with friend-host, and starts with the second bot, without you.
+$friendHost = $Bot -eq 'friend-host' -or $Bot -eq 'friend-late'
+if ($Bot -eq 'friend-late' -and $Lobby) { throw '-Bot friend-late needs the bot''s own lobby (no -Lobby)' }
 # friend-host with fake players: a second bot joins the room too (the puppets' template, see above).
-$secondBot = $Bot -eq 'friend-host' -and $FakePlayers -gt 0
+$secondBot = ($Bot -eq 'friend-host' -and $FakePlayers -gt 0) -or $Bot -eq 'friend-late'
 if ($secondBot) {
     if ($FakePlayers -gt 21) { throw '-FakePlayers: at most 21 with -Bot friend-host (the room holds 24: you, two bots and the fakes)' }
-    if (!$PSBoundParameters.ContainsKey('StartPlayers')) { $StartPlayers = [Math]::Min(24, $FakePlayers + 3) }
+    $without = if ($Bot -eq 'friend-late') { 2 } else { 3 }
+    if (!$PSBoundParameters.ContainsKey('StartPlayers')) { $StartPlayers = [Math]::Min(24, $FakePlayers + $without) }
 }
 $hubShow = if ($ShowFakes) { @('--show') } else { @() }
 if ($Lobby -and $Lobby -notmatch ':\d+$') { $Lobby += ':7200' }
@@ -326,8 +335,8 @@ if ($friendBot -and $windowProcs.Count -gt 0) {
     if ($yourProfile) {
         Write-Host "Your friend code: $yourCode (profile $yourProfile)"
         $environment = @{ MKW100_NETPLAY_WFC_TEST = '1'; MKW100_NETPLAY_WFC_TEST_FRIEND = $yourProfile;
-            MKW100_NETPLAY_WFC_TEST_FRIENDS = $(if ($Bot -eq 'friend-host') { 'host' } else { 'join' }) }
-        if ($Bot -eq 'friend-host') {
+            MKW100_NETPLAY_WFC_TEST_FRIENDS = $(if ($friendHost) { 'host' } else { 'join' }) }
+        if ($friendHost) {
             $environment.MKW100_NETPLAY_WFC_TEST_START_PLAYERS = "$StartPlayers"
             $environment.MKW100_NETPLAY_WFC_TEST_START_MODE = "$Mode"
         }
@@ -363,7 +372,9 @@ if ($friendBot -and $windowProcs.Count -gt 0) {
         if ($botCode) {
             Write-Host "The bot's friend code: $botCode" -ForegroundColor Green
             Write-Host '  Add it once: Friends > Register Friend Code (it stays in your kept save).'
-            if ($Bot -eq 'friend-host' -and !$secondBot) {
+            if ($Bot -eq 'friend-late') {
+                Write-Host '  The bot opens a room, a second bot joins it, and they race (a few minutes). Wait for the beep.' -ForegroundColor Yellow
+            } elseif ($Bot -eq 'friend-host' -and !$secondBot) {
                 Write-Host '  The bot opens a room: Friends > your friend list > the bot > Join.' -ForegroundColor Green
             } elseif ($Bot -eq 'friend-host') {
                 Write-Host '  The bot opens a room. Wait: a second bot and the fake players join it first.' -ForegroundColor Yellow
@@ -424,6 +435,16 @@ if ($friendBot -and $windowProcs.Count -gt 0) {
                 }
             } elseif ($FakePlayers -gt 0 -and $Lobby) {
                 Write-Host 'Fake players in a friend room need the bot''s lobby (no -Lobby).' -ForegroundColor Red
+            }
+            if ($Bot -eq 'friend-late') {
+                if (Wait-LogLine $botLog 'race 1 starts from the menu' 900) {
+                    Write-Host 'The bots are racing now: Friends > your friend list > the bot > Join. You come in mid-race and watch it, then join their next race.' -ForegroundColor Green
+                    [Console]::Beep(880, 300)
+                    Start-Sleep -Milliseconds 150
+                    [Console]::Beep(1175, 400)
+                } else {
+                    Write-Host "The bots did not start racing (see $botLog and bot2\stderr.txt)." -ForegroundColor Red
+                }
             }
         } else {
             Write-Host 'The bot did not get online (see bot\stderr.txt).' -ForegroundColor Red
