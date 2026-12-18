@@ -63,6 +63,9 @@
 #               puppets): your game, or with friend-host the second bot.
 # -Lobby HOST:PORT (sets -OnlinePages): every game uses that online server instead of a bot's own
 #               lobby, e.g. 127.0.0.1:7200 while Host-OnlineServer.cmd runs on this PC.
+# -BotVr N:     the bots' VR (MKW100_NETPLAY_TEST_VR; your own game keeps yours), e.g. 250000 to see
+#               6-digit VR. With -Bot friend-host -FakePlayers the fakes copy bot2, so they show it too:
+#   .\scripts\mkw100\play-netplay-menu.ps1 -Windows 1 -Bot friend-host -FakePlayers 21 -ShowFakes -BotVr 250000
 #
 # With a bot, the script stays until the windows close, then stops the bots and fake players.
 # Each run gets a new folder (-Name, or the time). It refuses to start while any game is running.
@@ -87,7 +90,9 @@ param(
     # The fake players show in the menus too (see above).
     [switch]$ShowFakes,
     # An online server (HOST:PORT) instead of a bot's own lobby.
-    [string]$Lobby = ''
+    [string]$Lobby = '',
+    # The bots' VR (0: their saves' own), e.g. 250000 for 6-digit VR.
+    [ValidateRange(0, 1000000)][int]$BotVr = 0
 )
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
@@ -233,6 +238,10 @@ $helpers = @()
 function Start-Bot([string]$BotName, [string[]]$Arguments, [hashtable]$Environment, [string]$KeptSave = '') {
     $dir = Join-Path $out $BotName
     New-Stage $dir $false $KeptSave
+    if ($BotVr -gt 0) {
+        $Environment = $Environment.Clone()
+        $Environment.MKW100_NETPLAY_TEST_VR = "$BotVr"
+    }
     foreach ($key in $Environment.Keys) { Set-Item "Env:$key" $Environment[$key] }
     $process = Start-Process -FilePath (Join-Path $dir 'WiiCompiled.exe') -ArgumentList $Arguments -WorkingDirectory $dir -WindowStyle Hidden -PassThru `
         -RedirectStandardOutput (Join-Path $dir 'stdout.txt') -RedirectStandardError (Join-Path $dir 'stderr.txt')
