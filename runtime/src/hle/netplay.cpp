@@ -242,9 +242,9 @@ bool g_returning = false;    // after a race of the room: every section change g
 bool g_wfcRoom = false;
 bool g_wfcFriend = false;  // that room is a friend room (its own vote and race sections, no VR)
 uint32_t g_wfcFriendMode = 0;  // its mode (Netplay::SetWfcFriendMode): 0 VS, 1 team VS, 2 balloon, 3 coin
-uint32_t g_netplayRaceSeconds = 0;
+uint32_t g_netplayRaceSeconds = 0;  // the host's test limit for this race (0: none; "netplay:race_seconds=")
 uint32_t g_netplayGpRaces = Netplay::kWfcGpRaces;  // this race's GP length (the host's: "netplay:gp_races=")
-std::atomic<uint32_t> g_gpRacesSetting{0};          // the host's setting (0: not read yet)  // the host's test limit for this race (0: none; "netplay:race_seconds=")
+std::atomic<uint32_t> g_gpRacesSetting{0};          // the host's setting (0: not read yet)
 int g_netplaySeriesRace = -1;  // the online pages' room: this race's index in its series (the Start's)
 bool g_wfcGpOver = false;  // a friend room's GP ended with this race: back to the room page, not the vote
 constexpr uint32_t kNetplaySectionNextRace = 0x4B;  // a results page's "next race"
@@ -1690,7 +1690,10 @@ void NetplayWatchRoomClose() {
     const bool friendRoom = g_wfcFriend;
     const uint32_t mode = g_wfcFriendMode;
     NetplayRoomClose(true);
-    if (friendRoom) g_wfcFriendMode = mode;
+    if (friendRoom) {
+        g_wfcFriendMode = mode;
+        Netplay::SetJoiningCover(true);  // until its character page (netplay_wfc.cpp's RaceRoomFrame)
+    }
 }
 
 // The watch is over (the room went on to its vote, the host's relay sent the watcher away, or the
@@ -2432,7 +2435,9 @@ REGISTER_NATIVE_WRAPPER_AS(0x805A2034, Netplay_RaceCameraInit_805a2034, "Netplay
 // a camera that is not there. RaceCamera::Init (0x805A2034) and 0x805A4C08 check the game type too,
 // and RouteHolder::Init (0x806F0AD8) keeps the
 // course's camera routes once a racer only then (else once a screen: live-k's camera director read
-// past them for racer 1 and jumped to address 0). A watcher's race keeps its own game type (6 sets Raceinfo's
+// past them for racer 1 and jumped to address 0). (RaceCamera::Init's wrapper of this never ran:
+// Netplay_RaceCameraInit above has the address, and the runtime ignores a second native there. The
+// live view passed its play-tests without it, so it is gone, 18.12.2026.) A watcher's race keeps its own game type (6 sets Raceinfo's
 // spectating flag: no simulation, the karts moved by peers' RACEDATA packets instead), so around
 // those calls only the camera code sees 6. Not the kart movement's checks (0x8058998C, 0x8058BE20:
 // a spectator's karts follow the packets): live-m, with them, desynced 10 s into the live race.
@@ -2490,12 +2495,6 @@ extern "C" void Netplay_RouteHolderInit_806f0ad8(CpuContext* ctx) {
     MKW_GUEST_NEXT(806F0AD8)(ctx);
 }
 REGISTER_NATIVE_WRAPPER_AS(0x806F0AD8, Netplay_RouteHolderInit_806f0ad8, "Netplay_RouteHolderInit_806f0ad8");
-
-extern "C" void Netplay_LiveCamera_805a2034(CpuContext* ctx) {
-    const NetplayLiveViewGameType liveView;
-    MKW_GUEST_NEXT(805A2034)(ctx);
-}
-REGISTER_NATIVE_WRAPPER_AS(0x805A2034, Netplay_LiveCamera_805a2034, "Netplay_LiveCamera_805a2034");
 
 extern "C" void Netplay_LiveCamera_805a4c08(CpuContext* ctx) {
     const NetplayLiveViewGameType liveView;
@@ -2646,8 +2645,10 @@ void NetplayViewLog(const char* what, uint32_t* count, const NetplayOwnTypeSwap&
             swap.own ? int(int8_t(Memory::Read8(swap.own + NetplayOwnTypeSwap::kLocalPlayer))) : 99);
 }
 
-// CtrlRaceNameBalloon::UpdateInfo: called directly by its OnUpdate.
+// CtrlRaceNameBalloon::UpdateInfo: called directly by its OnUpdate. Team colours (team_ui.cpp) after
+// the name: one native an address.
 void NetplayRacerNameOnPane(CpuContext* ctx, uint32_t control, uint32_t pane, uint32_t racer, const char* what);
+void TeamUiBalloonTint(CpuContext* ctx, uint32_t balloon, uint32_t player);
 extern "C" void Netplay_NameBalloonInfo_807f0044(CpuContext* ctx) {
     const uint32_t balloon = ctx->gpr[3], racer = ctx->gpr[4] & 0xFF;
     {
@@ -2658,6 +2659,7 @@ extern "C" void Netplay_NameBalloonInfo_807f0044(CpuContext* ctx) {
     }
     constexpr uint32_t kCharaNamePane = 0x808A9F56;  // "chara_name"
     NetplayRacerNameOnPane(ctx, balloon, kCharaNamePane, racer, "name balloon");
+    TeamUiBalloonTint(ctx, balloon, racer);
 }
 REGISTER_NATIVE_WRAPPER_AS(0x807F0044, Netplay_NameBalloonInfo_807f0044, "Netplay_NameBalloonInfo_807f0044");
 
@@ -3416,6 +3418,18 @@ void Netplay::WfcWatch(const std::string& address, const std::string& name, bool
 
 bool Netplay::Watching() {
     return g_watching;
+}
+
+std::atomic<bool> g_joiningCover{false};  // set on the game thread, drawn on the UI thread
+
+bool Netplay::JoiningCover() {
+    return g_joiningCover.load();
+}
+
+void Netplay::SetJoiningCover(bool on) {
+    if (g_joiningCover.exchange(on) != on)
+        RT_LOGF("netplay", "watch: %s\n", on ? "the screen is covered until this newcomer's character page"
+                                              : "the cover is off");
 }
 
 void Netplay::WfcRoomStart(uint32_t course, uint32_t racers, int series, uint32_t battle, bool teams, uint32_t gpRaces) {

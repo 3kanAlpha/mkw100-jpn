@@ -638,7 +638,34 @@ std::string RoomName(CpuContext* ctx) {
     return name.empty() ? given : name;
 }
 
+// The cover over a friend room newcomer back from watching (Netplay::JoiningCover) goes once its
+// character page (0x6B) or the vote shows, it left the friend room's pages once there (not the
+// watched race's sections, which come first), or after 20 s.
+void JoiningCoverFrame(uint32_t section) {
+    static std::chrono::steady_clock::time_point since{};
+    static bool sawRoomPages = false;
+    if (!Netplay::JoiningCover()) {
+        since = {};
+        sawRoomPages = false;
+        return;
+    }
+    const auto now = std::chrono::steady_clock::now();
+    if (since == std::chrono::steady_clock::time_point{}) since = now;
+    const uint32_t top = TopPage();
+    const uint32_t topId = top ? Memory::Read32(top + kPageId) : 0;
+    const bool racerPage = topId >= 0x6B && topId <= 0x6D;
+    const bool vote = section >= kSectionFriendVote && section <= kSectionFriendVote + kFriendModeCoin;
+    const bool roomPages = section == kSectionFriendRoomPage || section == kSectionWifi;
+    sawRoomPages = sawRoomPages || roomPages;
+    const bool late = now - since > std::chrono::seconds(20);
+    if (racerPage || vote || (sawRoomPages && !roomPages) || late) {
+        if (late) RT_LOGF("netplay", "wfc: the newcomer's character page took more than 20 s (section 0x%02X, page 0x%02X)\n", section, topId);
+        Netplay::SetJoiningCover(false);
+    }
+}
+
 void RaceRoomFrame(CpuContext* ctx, uint32_t section) {
+    JoiningCoverFrame(section);
     static bool linked = false, started = false, sawUndecided = false;
     static uint32_t linkedGroup = 0, linkedPort = 0, lastSection = 0, sentRacer = 0xFFFF;
     const NetplayLobby::Group& group = NetplayLobby::Current();
@@ -696,8 +723,12 @@ void RaceRoomFrame(CpuContext* ctx, uint32_t section) {
     }
     closedFrames = waiting ? closedFrames + 1 : 0;
     const uint32_t roomHandler = Memory::Read32(kRoomHandler);
-    if (closedFrames >= 180 && group.hostAid < NetplayLobby::kMaxAids && GuestRam(roomHandler)) {
-        if (closedFrames == 180) RT_LOGF("netplay", "wfc: the friend room went on to its vote without this newcomer; its page gets the Start\n");
+    // A newcomer back from watching gets it at once: its room is at the vote the watched race went
+    // on to, so no real Start can come (behind the cover, netplay.cpp's JoiningCover).
+    const uint32_t startAfter = Netplay::JoiningCover() ? 1 : 180;
+    if (closedFrames >= startAfter && group.hostAid < NetplayLobby::kMaxAids && GuestRam(roomHandler)) {
+        if (closedFrames == startAfter) RT_LOGF("netplay", "wfc: the friend room went on to its vote without this newcomer; its page gets the Start%s\n",
+                                                startAfter == 1 ? " (back from watching: at once)" : "");
         // The mode as far as this game knows it (VS for a first-time newcomer: the race's own
         // settings come with the host's Start anyway, and its next vote is the right one).
         Memory::Write32(roomHandler + kRoomRecvPackets + group.hostAid * 4, 1u << 24 | (Netplay::WfcFriendMode() & 0xFF) << 8 | 0x7Fu);
@@ -3229,8 +3260,11 @@ extern "C" void Netplay_VrPageOnInit_8064a58c(CpuContext* ctx) {
 REGISTER_NATIVE_WRAPPER_AS(0x8064A58C, Netplay_VrPageOnInit_8064a58c, "Netplay_VrPageOnInit_8064a58c");
 
 // Page::InitControlGroup(page, count): room for the 12 more bubbles (GlobeSearch::OnInit, 16) and
-// rows (Pages::VR::OnInit, 15).
+// rows (Pages::VR::OnInit, 15). The race HUD's speedometers too (hud_speedometer.cpp; one native an
+// address: its own wrapper was ignored for this one).
+bool HudSpeedoInitControlGroup(CpuContext* ctx);
 extern "C" void Netplay_MoreControls_8060245c(CpuContext* ctx) {
+    if (HudSpeedoInitControlGroup(ctx)) return;
     if (Netplay::WfcMenus()) {
         if (ctx->lr == 0x80608344u && ctx->gpr[4] == kGlobeStockControls) ctx->gpr[4] += kGlobeExtra;
         if (ctx->lr == 0x8064A620u && ctx->gpr[4] == kVrStockControls) ctx->gpr[4] += kVrExtra;

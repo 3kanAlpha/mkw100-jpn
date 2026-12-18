@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cfloat>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -342,6 +343,20 @@ void Draw() {
             ImGui::TextUnformatted("Live. A / B: switch racer");
         }
         ImGui::End();
+    }
+    if (Netplay::JoiningCover()) {
+        // A friend room newcomer back from watching, on its way to the character page through the room
+        // page (Netplay::JoiningCover): the screen stays black with a line, under any open window.
+        ImGuiViewport* viewport = ImGui::GetMainViewport();
+        ImDrawList* list = ImGui::GetBackgroundDrawList(viewport);
+        list->AddRectFilled(viewport->Pos, ImVec2(viewport->Pos.x + viewport->Size.x, viewport->Pos.y + viewport->Size.y),
+                            IM_COL32(0, 0, 0, 255));
+        const char* text = "Joining the room's next race...";
+        const float size = viewport->Size.y * 0.04f;
+        const ImVec2 extent = ImGui::GetFont()->CalcTextSizeA(size, FLT_MAX, 0.0f, text);
+        list->AddText(ImGui::GetFont(), size,
+                      ImVec2(viewport->Pos.x + (viewport->Size.x - extent.x) * 0.5f, viewport->Pos.y + (viewport->Size.y - extent.y) * 0.5f),
+                      IM_COL32(235, 235, 235, 255), text);
     }
     if (!g_visible) return;
     LoadChoices();

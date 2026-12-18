@@ -182,6 +182,13 @@ void WfcRoomJoin(const std::string& address, const PanelPlayer& player, bool hos
 // vote the game leaves for Worldwide's vote or the friend room's page. A room with no race refuses.
 void WfcWatch(const std::string& address, const std::string& name, bool friendRoom);
 bool Watching();
+// A friend room newcomer back from watching a race, until its character page shows: its game goes
+// through the room page and gets the host's Start there on its own (the stock way in for a
+// newcomer, which sets up the vote's driver models), at once and behind a full-screen cover
+// (netplay_panel.cpp), so the player sees the watched race's results, then the character page.
+// The others never leave their vote. 18.12.2026, user: "can it just go directly into the voting".
+bool JoiningCover();
+void SetJoiningCover(bool on);
 // Host; series: the race's index in a GP (0 its first); battle and teams as PanelRace's.
 void WfcRoomStart(uint32_t course, uint32_t racers, int series, uint32_t battle = 0, bool teams = false, uint32_t gpRaces = 0);
 // A friend room's mode, as the host's Start chose it (the messages page's button id: 0 VS, 1 team VS,

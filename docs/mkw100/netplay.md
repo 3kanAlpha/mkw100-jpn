@@ -637,8 +637,10 @@ friend room's page) until the race was over. Now it watches the race:
     camera" of racer 1 was garbage). `RouteHolder::Init` (0x806F0AD8) keeps the course's camera routes
     once a racer only then too (else the director read past them for racer 1 and jumped to 0, live-k).
     The watcher's race keeps its own game type (6 sets Raceinfo's spectating flag: no simulation), and
-    around those two, `RaceCamera::Init` (0x805A2034) and 0x805A4C08 the game type reads 6
-    (`MKW100_NETPLAY_WATCH_CAMERA=0`: not). Pitfall: 0x8058998C and 0x8058BE20 check game type 6 too,
+    around those two and 0x805A4C08 the game type reads 6 (`MKW100_NETPLAY_WATCH_CAMERA=0`: not).
+    (`RaceCamera::Init`, 0x805A2034, was meant to be one of them, but its wrapper never ran: the
+    own-camera wrapper has that address and the runtime ignores a second native at one address.
+    live-n and the play-tests passed without it; removed 18.12.2026.) Pitfall: 0x8058998C and 0x8058BE20 check game type 6 too,
     but they are kart movement (a spectator's karts follow the packets): with them, live-m desynced
     10 s into the live race. live-n: 24 cameras, the screen shows the switched racer's camera, the
     watcher agreed to the end and raced race 2 (3 races agree).
@@ -663,6 +665,31 @@ friend room's page) until the race was over. Now it watches the race:
   mode the watched race had stays after the watch (`NetplayWatchRoomClose`), so a battle room's
   newcomer goes to the battle vote. watch-fr-j (2-lap GP, 12 racers): watched race 2 (agreed to
   7200), room page, Start, racer pages, vote, raced race 3 (3 races agree).
+  Play-test 18.12: the room page and the "host's" Start looked like the room had been reset to let
+  the newcomer in (the others never leave their vote; only the newcomer's game takes that way in).
+  Now (`Netplay::JoiningCover`) from the end of the watch (`NetplayWatchRoomClose`) a black screen
+  with "Joining the room's next race..." (netplay_panel.cpp) covers it until the character page
+  (0x6B) or the vote shows (20 s at most), and the Start comes the first frame the room page shows
+  instead of after 3 s (no real Start can come: the room is at its vote). The player sees the
+  watched race's results, a moment of black, the character page. join-cover-b (f3 -LateJoin, 24
+  racers, 120 s races, GP of 2): watched race 1 (caught up at 142 frames/s, racer switches), cover
+  on after the results, the Start the room page's first frame, cover off at 0x6B, vote, race 2
+  with 3 humans (3 races agree); speedometers on every game, no duplicate natives.
+
+## One native an address (18.12.2026)
+
+The runtime keeps one native function at a guest address; a second registration there is dropped
+with "Duplicate native registration for X (0x...) ignored" in the log (abi_bridge.cpp). Three of
+this branch's wrappers met another one that way, so they never ran:
+- `HudSpeedo_InitControlGroup` (0x8060245C, the race HUD's speedometers) met the online pages'
+  `Netplay_MoreControls`: this branch's builds always showed local_vs.cpp's overlay speedometer
+  (play-test 18.12: "it seems to always use the fallback speedometer online"). Now a helper,
+  `HudSpeedoInitControlGroup`, that `Netplay_MoreControls` calls first.
+- `TeamUi_BalloonUpdateInfo` (0x807F0044, team colours of the name tags) met
+  `Netplay_NameBalloonInfo`: now `TeamUiBalloonTint`, called after the online name.
+- `Netplay_LiveCamera_805a2034` (RaceCamera::Init's live view game type) met
+  `Netplay_RaceCameraInit`: removed (the live view passed its tests without it).
+A test's log should show none of these lines.
 
 ## Plan: the game's own online menus (from 03.12.2026)
 
