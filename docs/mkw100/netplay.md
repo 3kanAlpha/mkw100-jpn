@@ -1222,6 +1222,13 @@ Steps, each with a headless test and a play-test:
      than 24. Tests globe2-a, vr24-a (f3 -Worldwide -Fakes 22 -Show): both games' outer ring, then
      the second row at y 77, 24 rows in 3 columns (row 13 at -172,34, row 24 at 172,-45), the race
      with 24 humans.
+     **18.12.2026 (play-test of a friend room of 42):** the page showed 24, and the new rows were red
+     with no "Race Rating". The new rows now take turns past 24 as the friend room's second row does
+     (OthersTurns: every 3 s the next 12 from the lobby's OthersPage). Their colour: a row's three
+     animation groups (68 bytes each from +152, the current animation at +56) are 0/1/1 for another
+     game's player and 0/0/0 for this game's own; the new rows had 0/0/0 and now get 0/1/1. Test
+     vr42-a/b (f3: 2 games, 40 fakes `--show`): the joiner's rows turn through 13-24, 25-36, 37-40 of
+     40, the host's 13-24, 25-30 of 30.
    - **The vote page past 12 (10.12.2026, `netplay_wfc.cpp`, `netplay_lobby.cpp`, `netplay.cpp`):**
      play-test 09.12: "1/12, then 12 voters" in a room of 24; players past the host's view voted
      for nothing. Each game now sends its course vote (SELECTHandler +30; 0x43 none, -1 random)

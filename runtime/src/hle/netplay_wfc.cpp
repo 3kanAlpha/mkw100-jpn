@@ -970,27 +970,76 @@ void RoomRacersFrame(CpuContext* ctx, uint32_t page) {
 // one's Mii from its game through the lobby), in a second row below the first. The manager's own
 // list and its count stay as they are.
 //
-// Past 24 (a friend room holds up to 100; Others has 12) the second row takes turns: every 3 s it
-// shows the next 12 of the players past this game's view, which the game asks the lobby for half a
-// second before (NetplayLobby::AskOthers), then the first 12 again. Each turn's bubbles join again
-// (their join animation). An older lobby answers no question: the row keeps the first 12.
+// Past 24 the second row takes turns (OthersTurns, below); each turn's bubbles join again (their
+// join animation).
 constexpr uint32_t kRoomMgrBubbles = 0x1C8, kBubbleSize = 0x1A0, kRoomMgrMiiGroup = 0x2A44;
 constexpr uint32_t kMiiGroupCount = 0x28;  // MiiGroup: miiCount
 constexpr uint32_t kBubbleIndex = 0x190, kBubblePane = 0x194;  // FriendMatchingPlayer: id * 2 + guest; all_null
 constexpr uint32_t kPaneY = 0x30;                                 // lyt::Pane: translation y
 constexpr float kSecondRowY = 80.0f;                              // the first row is at 140
-constexpr uint32_t kRoomTurnFrames = 180, kRoomAskFrames = 30;  // a turn; asked this long before it
+// Past 24 (a friend room holds up to 100; Others has 12) a page's 12 places for the others take
+// turns: every 3 s they show the next 12 of the players past this game's view, which the game asks
+// the lobby for half a second before (NetplayLobby::AskOthers), then the first 12 again. An older
+// lobby answers no question: the places keep the first 12. For the friend room's second row of
+// bubbles and the VR page's rows past 12.
+constexpr uint32_t kOthersTurnFrames = 180, kOthersAskFrames = 30;  // a turn; asked this long before it
+struct OthersTurns {
+    uint32_t turn = 0;    // which 12 show (0: Others, n: from n * 12 on)
+    uint32_t frames = 0;  // into this turn
+    bool asked = false;   // the next turn's 12, from the lobby
+    std::vector<NetplayLobby::Other> turnOthers;  // turn > 0: its 12, as the lobby sent them
+    uint32_t turnsLogged = 0, pastLogged = 0;     // the log names the first few turns of each room size
+
+    uint32_t First() const { return turn * NetplayLobby::kMaxOthers; }
+    // This frame's 12 (active: the page shows the others); turned: a turn starts this frame.
+    const std::vector<NetplayLobby::Other>& Frame(bool active, const char* what, bool& turned) {
+        turned = false;
+        const uint32_t past = active ? uint32_t(NetplayLobby::Others().size() + NetplayLobby::Beyond().size()) : 0;
+        const uint32_t turns = past > NetplayLobby::kMaxOthers ? (past + NetplayLobby::kMaxOthers - 1) / NetplayLobby::kMaxOthers : 1;
+        if (past != pastLogged) {
+            pastLogged = past;
+            turnsLogged = 0;
+        }
+        if (turns > 1) {
+            const uint32_t next = (turn + 1) % turns;
+            ++frames;
+            if (next != 0 && !asked && frames >= kOthersTurnFrames - kOthersAskFrames) {
+                NetplayLobby::AskOthers(next * NetplayLobby::kMaxOthers);
+                asked = true;
+            }
+            if (frames >= kOthersTurnFrames) {
+                const NetplayLobby::OthersPage& page = NetplayLobby::LastOthersPage();
+                const bool ready =
+                    next == 0 || (page.received && page.first == next * NetplayLobby::kMaxOthers && !page.others.empty());
+                const uint32_t to = ready ? next : 0;
+                if (to != 0) turnOthers = page.others;
+                turned = to != turn || to != 0;
+                if (turned && turnsLogged < 4) {
+                    ++turnsLogged;
+                    const uint32_t from = to * NetplayLobby::kMaxOthers;
+                    const size_t n = to != 0 ? turnOthers.size() : std::min<size_t>(NetplayLobby::Others().size(), NetplayLobby::kMaxOthers);
+                    RT_LOGF("netplay", "wfc: %s: players %u-%u of the %u past this game's view%s\n", what, from + 1,
+                            unsigned(from + n), past, next != 0 && !ready ? " (the lobby sent no more: back to the first)" : "");
+                }
+                turn = to;
+                frames = 0;
+                asked = false;
+            }
+        } else if (turn != 0) {
+            turn = 0;
+            frames = 0;
+            asked = false;
+            turned = true;
+        }
+        return turn != 0 ? turnOthers : NetplayLobby::Others();
+    }
+};
 struct RoomOthers {
     uint32_t manager = 0;  // the page these bubbles are on (0: none shown)
     uint32_t count = 0;    // bubbles shown (others 0..count-1)
     std::array<std::array<uint8_t, NetplayLobby::kMiiBytes>, NetplayLobby::kMaxOthers> mii{};
     std::array<bool, NetplayLobby::kMaxOthers> hasMii{};
-    uint32_t turn = 0;    // past 24: which 12 the row shows (0: Others, n: from n * 12 on)
-    uint32_t frames = 0;  // into this turn
-    bool asked = false;   // the next turn's 12, from the lobby
-    std::vector<NetplayLobby::Other> turnOthers;  // turn > 0: its 12, as the lobby sent them
-    uint32_t turnsLogged = 0;  // the log names the first few turns of each room size
-    uint32_t pastLogged = 0;
+    OthersTurns turns;  // past 24
 };
 RoomOthers g_roomOthers;
 
@@ -1040,44 +1089,8 @@ void RoomOthersFrame(CpuContext* ctx, uint32_t manager) {
     if (g_roomOthers.manager != manager) g_roomOthers = RoomOthers{manager};
     RoomOthers& shown = g_roomOthers;
     const bool inRoom = InFriendRoom();
-    const uint32_t past = inRoom ? uint32_t(NetplayLobby::Others().size() + NetplayLobby::Beyond().size()) : 0;
-    const uint32_t turns = past > NetplayLobby::kMaxOthers ? (past + NetplayLobby::kMaxOthers - 1) / NetplayLobby::kMaxOthers : 1;
     bool turned = false;
-    if (past != shown.pastLogged) {
-        shown.pastLogged = past;
-        shown.turnsLogged = 0;
-    }
-    if (turns > 1) {
-        const uint32_t next = (shown.turn + 1) % turns;
-        ++shown.frames;
-        if (next != 0 && !shown.asked && shown.frames >= kRoomTurnFrames - kRoomAskFrames) {
-            NetplayLobby::AskOthers(next * NetplayLobby::kMaxOthers);
-            shown.asked = true;
-        }
-        if (shown.frames >= kRoomTurnFrames) {
-            const NetplayLobby::OthersPage& page = NetplayLobby::LastOthersPage();
-            const bool ready = next == 0 || (page.received && page.first == next * NetplayLobby::kMaxOthers && !page.others.empty());
-            const uint32_t turn = ready ? next : 0;
-            if (turn != 0) shown.turnOthers = page.others;
-            turned = turn != shown.turn || turn != 0;
-            if (turned && shown.turnsLogged < 4) {
-                ++shown.turnsLogged;
-                const uint32_t from = turn * NetplayLobby::kMaxOthers;
-                const size_t n = turn != 0 ? shown.turnOthers.size() : std::min<size_t>(NetplayLobby::Others().size(), NetplayLobby::kMaxOthers);
-                RT_LOGF("netplay", "wfc: the friend room's second row: players %u-%u of the %u past this game's view%s\n", from + 1,
-                        unsigned(from + n), past, next != 0 && !ready ? " (the lobby sent no more: back to the first)" : "");
-            }
-            shown.turn = turn;
-            shown.frames = 0;
-            shown.asked = false;
-        }
-    } else if (shown.turn != 0) {
-        shown.turn = 0;
-        shown.frames = 0;
-        shown.asked = false;
-        turned = true;
-    }
-    const auto& others = shown.turn != 0 ? shown.turnOthers : NetplayLobby::Others();
+    const auto& others = shown.turns.Frame(inRoom, "the friend room's second row", turned);
     const uint32_t miiCount = Memory::Read32(manager + kRoomMgrMiiGroup + kMiiGroupCount);
     uint32_t want = inRoom ? uint32_t(std::min<size_t>(others.size(), NetplayLobby::kMaxOthers)) : 0;
     while (want > 0 && (want - 1) * 2 + 1 >= miiCount) --want;
@@ -2132,10 +2145,10 @@ void MakeOthersGroup(CpuContext* ctx, OthersGroup& g, uint32_t owner, const char
     g.group = group;
 }
 
-// The others' Miis in g's group (made with page `owner`), or 0.
-uint32_t OthersMiiGroup(CpuContext* ctx, OthersGroup& g, uint32_t owner) {
+// The others' Miis in g's group (made with page `owner`), or 0: list (a turn's 12), or Others.
+uint32_t OthersMiiGroup(CpuContext* ctx, OthersGroup& g, uint32_t owner, const std::vector<NetplayLobby::Other>* list = nullptr) {
     if (!g.group || g.owner != owner) return 0;
-    const auto& others = NetplayLobby::Others();
+    const auto& others = list ? *list : NetplayLobby::Others();
     const uint32_t count = uint32_t(std::min<size_t>(others.size(), NetplayLobby::kMaxOthers));
     for (uint32_t k = 0; k < count; ++k) {
         if (k < g.loaded && g.hasMii[k] == others[k].hasMii && g.mii[k] == others[k].mii &&
@@ -2990,7 +3003,8 @@ REGISTER_NATIVE_WRAPPER_AS(0x806074C0, Netplay_GlobeBubbleCalc_806074c0, "Netpla
 // (+0x80) until FillVRControl fills it. The page gets 12 more rows, loaded as its own (the layout's
 // variant of the same index, anims 0/1/1), and with players past 12 all 24 go in 3 columns of 8 at
 // two thirds of their size: the others (NetplayLobby::Others) in the new rows, as ShowVrRow fills a
-// row. The 3 s turns stay for a room past 24.
+// row. Past 24 the new rows take turns (NetplayWfcImpl::OthersTurns, 18.12.2026: a friend room of 42
+// showed 24).
 namespace {
 constexpr uint32_t kVrExtra = 12, kVrStockControls = 15;
 constexpr uint32_t kControlHidden = 0x80, kControlPos = 0x04, kControlLoadedPos = 0x1C;
@@ -3002,8 +3016,19 @@ struct VrExtra {
     std::array<float, 12> stockX{}, stockY{};
     uint32_t frames = 0;
     bool laidOut = false;
+    NetplayWfcImpl::OthersTurns turns;  // past 24
 };
 VrExtra g_vrExtra;
+
+// A control's animation groups' current animations (each group 68 bytes, the animation at +56).
+std::string AnimIds(uint32_t control) {
+    const uint32_t groups = Memory::Read32(control + 152), count = Memory::Read32(control + 156);
+    if (!NetplayWfcImpl::GuestRam(groups)) return "-";
+    std::string text;
+    for (uint32_t i = 0; i < std::min<uint32_t>(count, 8); ++i)
+        text += (i ? "/" : "") + std::to_string(int32_t(Memory::Read32(groups + i * 68 + 56)));
+    return text + " (" + std::to_string(count) + ")";
+}
 
 float ReadF(uint32_t a) { const uint32_t v = Memory::Read32(a); float x; std::memcpy(&x, &v, 4); return x; }
 void WriteF(uint32_t a, float x) { uint32_t v; std::memcpy(&v, &x, 4); Memory::Write32(a, v); }
@@ -3084,11 +3109,11 @@ void MakeVrExtra(CpuContext* ctx, uint32_t page) {
 bool VrExtraFrame(CpuContext* ctx, uint32_t page) {
     VrExtra& g = g_vrExtra;
     if (g.page != page) return false;
-    const auto& others = NetplayLobby::Others();
+    bool turned = false;
+    const auto& others = g.turns.Frame(true, "the VR page's rows past 12", turned);
     const uint32_t count = uint32_t(std::min<size_t>(others.size(), kVrExtra));
-    if (others.size() > kVrExtra) return false;  // more than fit: the turns
     if (count == 0 && !g.laidOut) return false;
-    const uint32_t group = OthersMiiGroup(ctx, g_vrOthers, PageOf(CurrentSection(), kPageSelectStageMgr));
+    const uint32_t group = OthersMiiGroup(ctx, g_vrOthers, PageOf(CurrentSection(), kPageSelectStageMgr), &others);
     if (!group) return false;
     if (!g.laidOut) {
         g.laidOut = true;
@@ -3105,15 +3130,18 @@ bool VrExtraFrame(CpuContext* ctx, uint32_t page) {
         const float x = (float(i % 3) - 1.0f) * kVrColumn, y = kVrTop - float(i / 3) * kVrLine;
         PlaceControl(control, x, y, kVrScale);
     }
-    const bool refresh = (++g.frames % 60) == 0;
+    const bool refresh = (++g.frames % 60) == 0 || turned;
     for (uint32_t k = 0; k < kVrExtra; ++k) {
         const uint32_t row = g.row[k];
         const bool want = k < count;
         if (want && (!g.shown[k] || refresh)) {
             ShowVrRowOn(ctx, row, group, k, others[k].vr);
             if (!g.shown[k]) {
-                VrRowAnim(ctx, row, 1, 0);  // not this game's player (FillVRControl's isLocal 0)
-                VrRowAnim(ctx, row, 2, 0);
+                // Another game's player, as the page's own rows of them (groups 0/1/1; this game's
+                // player's row is 0/0/0, which in the new rows came out red with no "Race Rating",
+                // play-test 18.12.2026).
+                VrRowAnim(ctx, row, 1, 1);
+                VrRowAnim(ctx, row, 2, 1);
             }
             Memory::Write8(row + kControlHidden, 0);
             g.shown[k] = true;
@@ -3123,6 +3151,12 @@ bool VrExtraFrame(CpuContext* ctx, uint32_t page) {
         }
     }
     static uint32_t logged = 0;
+    if (refresh && logged == 1) {
+        std::string stock;
+        for (uint32_t i = 0; i < 12; ++i) stock += " " + AnimIds(page + kVrPageControls + i * kVrPageControlSize);
+        RT_LOGF("netplay", "vr page: animations, the page's rows:%s; the new rows: %s %s\n", stock.c_str(),
+                AnimIds(g.row[0]).c_str(), AnimIds(g.row[1]).c_str());
+    }
     if (refresh && logged++ < 4) {
         const uint32_t last = g.row[count ? count - 1 : 0];
         RT_LOGF("netplay", "vr page: rows past 12: %u shown; row 13 at %.0f,%.0f scale %.2f, row %u at %.0f,%.0f\n", count,
