@@ -52,6 +52,9 @@ bool ParseArgument(std::string_view arg);
 // Throws when they don't fit or the host refuses.
 void Validate(int argc, char** argv);
 bool Active();
+// The host's test limit for the race (MKW100_NETPLAY_TEST_RACE_SECONDS on the host, sent with its
+// Start): every game ends the race this many seconds after its start (LocalVs::PollFinishNow). 0: none.
+uint32_t RaceSeconds();
 uint32_t LocalSlot();
 // The race's one real local racer on this client: racer 0 (slot 0's) on every client. The others
 // watch their own racer as a CPU-type racer. MKW100_NETPLAY_OWN_RACER=1 tries each client's own
@@ -87,6 +90,7 @@ struct PanelRace {
     int series = -1;       // the online pages' room: the race's index in its series (a friend room's GP), -1 none
     uint32_t battle = 0;   // 0 a race, 1 a balloon battle, 2 a coin battle (--race-battle)
     bool teams = false;    // a team VS race, red and blue (--race-teams)
+    uint32_t gpRaces = 0;  // a friend room's GP: its length (the host's setting at the GP's start; 0 none)
 };
 struct PanelMember {
     uint32_t slot = 0;
@@ -162,7 +166,15 @@ bool WfcMenus();
 // vote after it.
 constexpr uint32_t kWfcRoomDelay = 4;           // input delay in race frames
 constexpr uint32_t kWorldwideRacers = 24;       // Worldwide rooms: humans and CPUs to fill (user, 04.12.2026)
-constexpr uint32_t kWfcGpRaces = 4;             // races per GP (their points add up), like a cup
+constexpr uint32_t kWfcGpRaces = 4;             // races per GP (their points add up), like a cup: the default
+constexpr uint32_t kWfcGpRacesMax = 32;
+// A friend room's GP length: the host's setting ([netplay] gp_races, F10 > Local VS), which the host
+// takes at each GP's start and sends with every race of it ("netplay:gp_races="). GpRaces: this
+// race's GP (every game of the race, from the host's Start). 18.12.2026, user: "a setting to choose
+// how many races".
+uint32_t GpRacesSetting();
+void SetGpRacesSetting(uint32_t races);
+uint32_t GpRaces();
 // Joins the race room at HOST:PORT; host: as the room's host (slot 0, it starts the races).
 void WfcRoomJoin(const std::string& address, const PanelPlayer& player, bool host, bool friendRoom = false);
 // Watches the race running in the race room at HOST:PORT (a newcomer to the online pages' room while
@@ -171,7 +183,7 @@ void WfcRoomJoin(const std::string& address, const PanelPlayer& player, bool hos
 void WfcWatch(const std::string& address, const std::string& name, bool friendRoom);
 bool Watching();
 // Host; series: the race's index in a GP (0 its first); battle and teams as PanelRace's.
-void WfcRoomStart(uint32_t course, uint32_t racers, int series, uint32_t battle = 0, bool teams = false);
+void WfcRoomStart(uint32_t course, uint32_t racers, int series, uint32_t battle = 0, bool teams = false, uint32_t gpRaces = 0);
 // A friend room's mode, as the host's Start chose it (the messages page's button id: 0 VS, 1 team VS,
 // 2 balloon, 3 coin): its vote section is 0x60 + mode and the stock race section that vote leaves for
 // 0x70 + mode.

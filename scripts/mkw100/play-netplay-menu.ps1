@@ -63,6 +63,9 @@
 #               puppets): your game, or with friend-host the second bot.
 # -Lobby HOST:PORT (sets -OnlinePages): every game uses that online server instead of a bot's own
 #               lobby, e.g. 127.0.0.1:7200 while Host-OnlineServer.cmd runs on this PC.
+# -RaceSeconds N: every online race ends N seconds after its start, everyone in their place at that
+#               moment (MKW100_NETPLAY_TEST_RACE_SECONDS: the hosting game's counts, so every game
+#               started here gets it), e.g. -RaceSeconds 30 for short test races.
 # -BotVr N:     the bots' VR (MKW100_NETPLAY_TEST_VR; your own game keeps yours), e.g. 250000 to see
 #               6-digit VR. With -Bot friend-host -FakePlayers the fakes copy bot2, so they show it too:
 #   .\scripts\mkw100\play-netplay-menu.ps1 -Windows 1 -Bot friend-host -FakePlayers 21 -ShowFakes -BotVr 250000
@@ -92,7 +95,9 @@ param(
     # An online server (HOST:PORT) instead of a bot's own lobby.
     [string]$Lobby = '',
     # The bots' VR (0: their saves' own), e.g. 250000 for 6-digit VR.
-    [ValidateRange(0, 1000000)][int]$BotVr = 0
+    [ValidateRange(0, 1000000)][int]$BotVr = 0,
+    # Online races end this many seconds after their start (0: as usual), e.g. 30.
+    [ValidateRange(0, 600)][int]$RaceSeconds = 0
 )
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
@@ -138,6 +143,7 @@ if ($Lobby) { $env:MKW100_NETPLAY_LOBBY = $Lobby }
 # Every racer's state every 30 race frames in each game's stdout: a play-test's desync can be
 # located afterwards (its first racer and frame). Not part of the race.
 $env:MKW100_TEST_TRACE_EVERY = '30'
+if ($RaceSeconds -gt 0) { $env:MKW100_NETPLAY_TEST_RACE_SECONDS = "$RaceSeconds" }  # the games started below inherit it
 
 function New-Stage([string]$Dir, [bool]$Bindings, [string]$KeptSave = '') {
     New-Item -ItemType Directory -Force (Join-Path $Dir 'UserData') | Out-Null
@@ -468,6 +474,7 @@ if ($friendBot -and $windowProcs.Count -gt 0) {
 if ($OnlinePages) { Remove-Item Env:MKW100_NETPLAY_WFC -ErrorAction SilentlyContinue }
 if ($Lobby) { Remove-Item Env:MKW100_NETPLAY_LOBBY -ErrorAction SilentlyContinue }
 Remove-Item Env:MKW100_TEST_TRACE_EVERY -ErrorAction SilentlyContinue
+Remove-Item Env:MKW100_NETPLAY_TEST_RACE_SECONDS -ErrorAction SilentlyContinue
 
 # The bots and fake players go with the windows.
 if ($helpers.Count -gt 0 -and $windowProcs.Count -gt 0) {

@@ -812,12 +812,18 @@ void RaceRoomFrame(CpuContext* ctx, uint32_t section) {
     const uint32_t racers = friendRoom ? FriendRoomRacers(group.totalPlayers) : Netplay::kWorldwideRacers;
     // A friend room races GPs: kWfcGpRaces races whose points add up, then the room page. Worldwide:
     // every race on its own (VR).
-    static uint32_t gpRaces = 0, gpGroup = 0;
+    static uint32_t gpRaces = 0, gpGroup = 0, gpLength = Netplay::kWfcGpRaces;
     if (group.id != gpGroup) {
         gpGroup = group.id;
         gpRaces = 0;
     }
-    const int series = friendRoom ? int(gpRaces++ % Netplay::kWfcGpRaces) : 0;
+    // Each GP takes the host's setting at its start (F10 > Local VS: changing it during a GP counts
+    // from the next).
+    if (gpRaces % gpLength == 0) {
+        gpLength = Netplay::GpRacesSetting();
+        gpRaces = 0;
+    }
+    const int series = friendRoom ? int(gpRaces++ % gpLength) : 0;
     // A friend room's battle (its Start's Balloon or Coin): the room's race is that battle, on the
     // vote's arena (red and blue teams, as every MKW100 battle).
     const uint32_t battle = !friendRoom ? 0 : friendMode == kFriendModeBalloon ? 1 : friendMode == kFriendModeCoin ? 2 : 0;
@@ -825,8 +831,8 @@ void RaceRoomFrame(CpuContext* ctx, uint32_t section) {
     const bool teams = friendRoom && friendMode == kFriendModeTeamVs;
     RT_LOGF("netplay", "wfc: the vote chose course 0x%02X; starting the room's %s (%u racers%s)\n", unsigned(course),
             battle == 2 ? "coin battle" : battle ? "balloon battle" : teams ? "team VS race" : "race", racers,
-            friendRoom ? (", GP race " + std::to_string(series + 1) + " of " + std::to_string(Netplay::kWfcGpRaces)).c_str() : "");
-    Netplay::WfcRoomStart(uint32_t(course), racers, series, battle, teams);
+            friendRoom ? (", GP race " + std::to_string(series + 1) + " of " + std::to_string(gpLength)).c_str() : "");
+    Netplay::WfcRoomStart(uint32_t(course), racers, series, battle, teams, friendRoom ? gpLength : 0);
 }
 
 // ---- The friend room host's racer count, on the room page ----
@@ -877,7 +883,8 @@ std::string RoomHelpText() {
     const uint32_t players = NetplayLobby::Current().totalPlayers;
     const bool past12 = players > NetplayLobby::kMaxAids;
     if (FriendRoomHost()) {
-        const std::string racers = "Racers: " + std::to_string(RoomRacers()) + "  (L / R)";
+        const std::string racers = "Racers: " + std::to_string(RoomRacers()) + "  (L / R)   GP: " +
+                                   std::to_string(Netplay::GpRacesSetting()) + " races";
         return past12 ? "Players: " + std::to_string(players) + "   " + racers : racers;
     }
     return past12 ? "Players: " + std::to_string(players) : "";
@@ -2927,6 +2934,11 @@ bool GlobeExtraFrame(CpuContext* ctx, uint32_t page) {
     if (others.size() > kGlobeExtra) return false;  // more than fit: the turns
     const uint32_t group = OthersMiiGroup(ctx, g_globeOthers, page);
     if (!group) return true;
+    // Only with the page's own bubbles (play-test 18.12.2026: they showed on the globe behind the
+    // character pages, before the search; the stock ones wait for it).
+    bool stockShowing = false;
+    for (uint32_t i = 0; i < 12 && !stockShowing; ++i)
+        stockShowing = GlobeBubbleShowing(ctx, page + kGlobePlayers + i * kGlobePlayerSize);
     // The first row flies up once the room is complete: the second follows.
     const uint32_t first = page + kGlobePlayers;
     if (!g.row && Memory::Read32(first + kGlobeBubbleState) >= 2) {
@@ -2937,7 +2949,7 @@ bool GlobeExtraFrame(CpuContext* ctx, uint32_t page) {
     uint32_t appeared = 0;
     for (uint32_t k = 0; k < kGlobeExtra; ++k) {
         const uint32_t bubble = g.bubble[k];
-        const bool want = k < count;
+        const bool want = k < count && stockShowing;
         const float angle = 1.5707963f - (float(k) + 0.5f) * 0.5235988f;
         if (want && !g.shown[k]) {
             g.shown[k] = true;
@@ -3052,6 +3064,44 @@ void VrRowAnim(CpuContext* ctx, uint32_t control, uint32_t group, uint32_t anim)
     *ctx = saved;
 }
 
+// What FillVRControl sets on a row besides its Mii, name and number (play-test 18.12.2026: the new
+// rows were red, with no "Race Rating"): the team panes red_null / blue_null (both hidden without
+// teams; Others carry no team, so the new rows show none) and the label under the number, pts_2 /
+// pts_sha_2 (BMG 9700 "Race Rating", 9701 for a battle's rating), SetPaneVisible 0x8063E54C and
+// SetMessage 0x8063DCBC. The names are the page's own strings (checked before use).
+constexpr uint32_t kVrPaneRed = 0x80899940, kVrPaneBlue = 0x80899949, kVrPaneLabel = 0x80899930, kVrPaneLabelShadow = 0x80899936;
+constexpr uint32_t kVrLabelRace = 9700, kVrLabelBattle = 9701;
+bool GuestNameIs(uint32_t address, const char* name) {
+    for (uint32_t i = 0;; ++i) {
+        if (Memory::Read8(address + i) != uint8_t(name[i])) return false;
+        if (name[i] == 0) return true;
+    }
+}
+void VrRowLooks(CpuContext* ctx, uint32_t row, uint32_t label) {
+    static const bool names = GuestNameIs(kVrPaneRed, "red_null") && GuestNameIs(kVrPaneBlue, "blue_null") &&
+                              GuestNameIs(kVrPaneLabel, "pts_2") && GuestNameIs(kVrPaneLabelShadow, "pts_sha_2");
+    static bool logged = false;
+    if (!logged) {
+        logged = true;
+        if (names) RT_LOGF("netplay", "vr page: the new rows get no team panes and label %u\n", label);
+        else RT_LOGF("netplay", "vr page: the page's pane names differ; the new rows keep their layout's look (label %u)\n", label);
+    }
+    if (!names) return;
+    const CpuContext saved = *ctx;
+    for (const uint32_t pane : {kVrPaneRed, kVrPaneBlue}) {
+        ctx->gpr[1] = saved.gpr[1] - 0x80;
+        ctx->gpr[3] = row; ctx->gpr[4] = pane; ctx->gpr[5] = 0;
+        InvokeIndirectCpu(MKW_GADDR(8063E54C), ctx);  // LayoutUIControl::SetPaneVisible
+        *ctx = saved;
+    }
+    for (const uint32_t pane : {kVrPaneLabel, kVrPaneLabelShadow}) {
+        ctx->gpr[1] = saved.gpr[1] - 0x80;
+        ctx->gpr[3] = row; ctx->gpr[4] = pane; ctx->gpr[5] = label; ctx->gpr[6] = 0;
+        InvokeIndirectCpu(MKW_GADDR(8063DCBC), ctx);  // LayoutUIControl::SetMessage
+        *ctx = saved;
+    }
+}
+
 void MakeVrExtra(CpuContext* ctx, uint32_t page) {
     g_vrExtra = VrExtra{};
     const CpuContext saved = *ctx;
@@ -3138,10 +3188,13 @@ bool VrExtraFrame(CpuContext* ctx, uint32_t page) {
             ShowVrRowOn(ctx, row, group, k, others[k].vr);
             if (!g.shown[k]) {
                 // Another game's player, as the page's own rows of them (groups 0/1/1; this game's
-                // player's row is 0/0/0, which in the new rows came out red with no "Race Rating",
-                // play-test 18.12.2026).
+                // player's row is 0/0/0), with no team and the page's label.
                 VrRowAnim(ctx, row, 1, 1);
                 VrRowAnim(ctx, row, 2, 1);
+                bool battle = false;
+                if (g_vrFlip.page == page)
+                    for (const VrRowArgs& args : g_vrFlip.rows) battle = battle || (args.valid && args.type == 2);
+                VrRowLooks(ctx, row, battle ? kVrLabelBattle : kVrLabelRace);
             }
             Memory::Write8(row + kControlHidden, 0);
             g.shown[k] = true;

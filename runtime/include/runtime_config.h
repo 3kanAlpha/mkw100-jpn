@@ -78,6 +78,7 @@ struct RuntimeUserConfig {
     std::optional<uint32_t> netplaySlowPercent, netplaySlowSeconds;  // the host's slow-player drop (0%: off)
     std::optional<bool> netplayThisPcOnly;
     std::optional<bool> netplayWatching;  // the host's room shows its races to newcomers
+    std::optional<uint32_t> netplayGpRaces;  // races per friend room GP, as host (1..32; default 4)
     std::optional<bool> widescreen;
     std::optional<bool> forceAspect;
     bool legacyForceAspect = false;
@@ -564,6 +565,7 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
     config.netplaySlowSeconds = FindConfigUint(document, "netplay", "slow_kick_seconds");
     config.netplayThisPcOnly = FindConfigValue<bool>(document, "netplay", "this_pc_only");
     config.netplayWatching = FindConfigValue<bool>(document, "netplay", "watching");
+    config.netplayGpRaces = FindConfigUint(document, "netplay", "gp_races");
     config.widescreen = FindConfigValue<bool>(document, "video", "widescreen");
     config.forceAspect = FindConfigValue<bool>(document, "video", "force_aspect");
     if (!config.forceAspect) {

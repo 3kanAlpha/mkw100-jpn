@@ -242,6 +242,9 @@ bool g_returning = false;    // after a race of the room: every section change g
 bool g_wfcRoom = false;
 bool g_wfcFriend = false;  // that room is a friend room (its own vote and race sections, no VR)
 uint32_t g_wfcFriendMode = 0;  // its mode (Netplay::SetWfcFriendMode): 0 VS, 1 team VS, 2 balloon, 3 coin
+uint32_t g_netplayRaceSeconds = 0;
+uint32_t g_netplayGpRaces = Netplay::kWfcGpRaces;  // this race's GP length (the host's: "netplay:gp_races=")
+std::atomic<uint32_t> g_gpRacesSetting{0};          // the host's setting (0: not read yet)  // the host's test limit for this race (0: none; "netplay:race_seconds=")
 int g_netplaySeriesRace = -1;  // the online pages' room: this race's index in its series (the Start's)
 bool g_wfcGpOver = false;  // a friend room's GP ended with this race: back to the room page, not the vote
 constexpr uint32_t kNetplaySectionNextRace = 0x4B;  // a results page's "next race"
@@ -1092,6 +1095,8 @@ void NetplayApplyStart(const uint8_t* data, size_t size) {
     std::string race;
     if (!g_netplayHosting) {
         BootRace::ResetSetup();
+        g_netplayRaceSeconds = 0;
+        g_netplayGpRaces = Netplay::kWfcGpRaces;  // a host without the setting: the stock 4
         std::vector<std::pair<std::string, std::string>> localVs;
         size_t at = 0;
         while (at < text.size()) {
@@ -1103,6 +1108,10 @@ void NetplayApplyStart(const uint8_t* data, size_t size) {
             if (line.starts_with("local_vs:")) {
                 const size_t equals = line.find('=');
                 if (equals != std::string::npos) localVs.emplace_back(line.substr(9, equals - 9), line.substr(equals + 1));
+            } else if (line.starts_with("netplay:race_seconds=")) {
+                g_netplayRaceSeconds = uint32_t(std::strtoul(line.c_str() + 21, nullptr, 10));
+            } else if (line.starts_with("netplay:gp_races=")) {
+                g_netplayGpRaces = std::clamp<uint32_t>(uint32_t(std::strtoul(line.c_str() + 17, nullptr, 10)), 1, Netplay::kWfcGpRacesMax);
             } else if (!BootRace::ParseArgument(line)) {
                 throw std::runtime_error("netplay: the host's race has an option this game doesn't know: " + line);
             }
@@ -1274,6 +1283,15 @@ void NetplayBuildStart() {
     std::string text;
     for (const std::string& arg : BootRace::SetupArguments()) text += arg + "\n";
     text += NetplayLocalVsText();
+    // Tests (MKW100_NETPLAY_TEST_RACE_SECONDS=N, the host's): every game of the race ends it N s after
+    // its start (play-test 18.12.2026: bots racing 100 racers at 15 fps for minutes).
+    static const uint32_t testSeconds = [] {
+        const char* value = std::getenv("MKW100_NETPLAY_TEST_RACE_SECONDS");
+        return value ? uint32_t(std::strtoul(value, nullptr, 10)) : 0u;
+    }();
+    g_netplayRaceSeconds = testSeconds;
+    if (testSeconds) text += "netplay:race_seconds=" + std::to_string(testSeconds) + "\n";
+    if (g_netplaySeriesRace >= 0) text += "netplay:gp_races=" + std::to_string(g_netplayGpRaces) + "\n";
     if (text.size() > NetplayWire::kStartTextMax) {
         throw std::runtime_error("netplay: the race options are too long to send (" + std::to_string(text.size()) + " bytes, at most " +
                                  std::to_string(NetplayWire::kStartTextMax) + ")");
@@ -1561,9 +1579,9 @@ void NetplayMenuBeginRace(CpuContext* ctx) {
 // The race of the room is over (its results are done): back to the menus and the room.
 void NetplayMenuRaceOver() {
     if (g_auto.mode != NetplayAuto::Mode::Off) ++g_auto.done;
-    g_wfcGpOver = g_wfcRoom && g_wfcFriend && g_netplaySeriesRace == int(Netplay::kWfcGpRaces) - 1;
+    g_wfcGpOver = g_wfcRoom && g_wfcFriend && g_netplaySeriesRace >= int(g_netplayGpRaces) - 1;
     if (g_wfcGpOver) RT_LOGF("netplay", "wfc: the GP is over (race %d of %u); back to the room page\n", g_netplaySeriesRace + 1,
-                             Netplay::kWfcGpRaces);
+                             g_netplayGpRaces);
     g_returning = true;
     g_netplayRequested = false;
     g_menuRace = false;
@@ -3095,6 +3113,28 @@ bool Netplay::Active() {
     return g_netplayRequested;
 }
 
+uint32_t Netplay::GpRacesSetting() {
+    if (g_gpRacesSetting.load() == 0) {
+        const auto& config = RuntimeConfigFile::Get();
+        g_gpRacesSetting = std::clamp<uint32_t>(config.netplayGpRaces.value_or(kWfcGpRaces), 1, kWfcGpRacesMax);
+    }
+    return g_gpRacesSetting.load();
+}
+
+void Netplay::SetGpRacesSetting(uint32_t races) {
+    races = std::clamp<uint32_t>(races, 1, kWfcGpRacesMax);
+    g_gpRacesSetting = races;
+    RuntimeConfigFile::WriteSetting("netplay", "gp_races", std::to_string(races));
+}
+
+uint32_t Netplay::GpRaces() {
+    return g_netplayGpRaces;
+}
+
+uint32_t Netplay::RaceSeconds() {
+    return g_netplayRequested ? g_netplayRaceSeconds : 0;
+}
+
 uint32_t Netplay::LocalSlot() {
     return g_netplaySlot;
 }
@@ -3232,6 +3272,7 @@ void Netplay::PanelStartRace(const PanelRace& race) {
         if (race.teams && !race.battle) BootRace::ParseArgument("--race-teams");
         g_netplayDelay = std::clamp<uint32_t>(race.delay, 1, kNetplayMaxDelay);
         g_netplaySeriesRace = race.series;
+        if (race.gpRaces) g_netplayGpRaces = std::clamp<uint32_t>(race.gpRaces, 1, Netplay::kWfcGpRacesMax);
         NetplayBuildStart();
         g_room.sendStart = true;
         g_room.lastSend = NetplayClock::now() - std::chrono::seconds(1);
@@ -3282,7 +3323,7 @@ uint32_t Netplay::RouteSection(uint32_t id) {
         if (!g_menuRaceSeen) return id;  // the race is still loading
         // A battle whose last round ended its set (a team won as many rounds as asked: BootRace) goes on
         // to the set's end; that is the GP's end too.
-        const bool battleSetOver = id == kNetplaySectionBattleSetOver && g_netplaySeriesRace == int(Netplay::kWfcGpRaces) - 1;
+        const bool battleSetOver = id == kNetplaySectionBattleSetOver && g_netplaySeriesRace >= int(g_netplayGpRaces) - 1;
         if (g_wfcRoom && id != kNetplaySectionNextRace && id != kNetplaySectionNextBattle && !battleSetOver) {
             // The online pages' room: the results' Quit (play-test ww-play-d: section 0x41, the game
             // logged out of its online state) leaves the room instead of going back to the vote.
@@ -3377,9 +3418,10 @@ bool Netplay::Watching() {
     return g_watching;
 }
 
-void Netplay::WfcRoomStart(uint32_t course, uint32_t racers, int series, uint32_t battle, bool teams) {
+void Netplay::WfcRoomStart(uint32_t course, uint32_t racers, int series, uint32_t battle, bool teams, uint32_t gpRaces) {
     PanelRace race;
     race.series = series;
+    race.gpRaces = gpRaces;
     race.battle = battle;
     race.teams = teams;
     race.course = course;

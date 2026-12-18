@@ -317,6 +317,12 @@ clients headless on localhost:
 It then compares their oracle lines. "SAME RACE" means every client saw the same race. It
 refuses to start while a game is running.
 
+Short test races (18.12.2026): `MKW100_NETPLAY_TEST_RACE_SECONDS=N` on the hosting game ends every
+race N seconds after its start, each racer in its place at that moment. The host sends it with its
+Start (a `netplay:race_seconds=N` line), so every game of the race, a watcher's too, ends it at the
+same race frame (LocalVs::PollFinishNow, beside the 5:00 limit). `play-netplay-menu.ps1
+-RaceSeconds 30` sets it for every game it starts.
+
 ## Known limits (prototype)
 
 - **View.** By default (`--netplay-view=own`) the race runs in the 1-player section, and its one
@@ -599,6 +605,8 @@ friend room's page) until the race was over. Now it watches the race:
     humans who have not finished (the stock one: every racer of the first 12); following a CPU racer
     crashed in `Audio::RaceMgr::Calc` (live-f). live-g: racers 0 and 1 every 10 s
     (`MKW100_NETPLAY_TEST_WATCH_SWITCH=1`), the race agreed, race 2 raced.
+    Play-test 18.12 (friend room): the stock A / B did switch racers (through the same
+    ChangeFocusedPlayer), left / right never reached the game; the overlay now says "A / B".
   - **The Thunder Cloud**: `Item::ObjKumo`'s camera effect (0x807B09F0) calls the race camera
     manager's per-screen object at +0x18 through vtable +0x8, empty in the live view: crashed
     (live-b). A watcher skips it when empty (live-c, live-d: skipped, races agreed).
@@ -985,6 +993,20 @@ Steps, each with a headless test and a play-test:
        race 0 clears every racer's points, a later race carries each racer's total and its place
        in the last race (the next grid) into the menu scenario, so every results page shows the
        race's points and the totals. Worldwide stays every race on its own (VR).
+       The place goes into +0xE2 (the last race's place) as well as +0xE1 (the start place): past
+       12 `RaceConfig::Scenario::initRace` copies +0xE2 over +0xE1 (player_slots.cpp). Play-test
+       18.12.2026: a newcomer who watched race 1 of 100 racers had nothing there, raced race 2 with
+       every start rank 0 (Raceinfo's ctor writes one entry before its position table: the heap
+       broke) and stopped with "racer 0 has rank 0 of 100"; headless watch100-a the same (f3
+       -LateJoin -LatePattern 'race 1 starts from the menu' -Racers 100, 40 s races). watch100-c:
+       the newcomer raced race 2 with the racers' grid (same grid hash), 3 races agree, a GP of 2
+       (`-GpRaces 2`) over after race 2 on every game, races 3-4 the next GP.
+     - **GP length (18.12.2026, user: "a setting to choose how many races"):** the host's
+       `[netplay] gp_races` (1-32, default 4; F10 > Local VS "Online friend room GP races"; the host's
+       room page help bar shows "GP: N races"). Each GP takes the setting at its first race;
+       the host's Start sends it with every race of the GP (`netplay:gp_races=N`), so every game,
+       a newcomer's too, ends the GP after the same race (`Netplay::GpRaces`). A host without the
+       line sends none: its games' 4.
      - **Start (protocol):** `StartBody` gets `seriesRace` (1 + the race's index in its GP, 0 not a
        series) and `seriesLength`: from a GP's second race the host's game sends the series so far
        after its text (per racer the total, u16, and the last place, u8); the relay puts it after
@@ -1229,6 +1251,17 @@ Steps, each with a headless test and a play-test:
      game's player and 0/0/0 for this game's own; the new rows had 0/0/0 and now get 0/1/1. Test
      vr42-a/b (f3: 2 games, 40 fakes `--show`): the joiner's rows turn through 13-24, 25-36, 37-40 of
      40, the host's 13-24, 25-30 of 30.
+     The retest (18.12) still showed them red: the colour is the stock FillVRControl's (0x8064AB08)
+     team panes, not the animations. For each row it also sets the panes red_null / blue_null
+     (LayoutUIControl::SetPaneVisible 0x8063E54C: red 1 blue 0 for team 0, red 0 blue 1 for team 1,
+     both hidden without teams) and the label under the number, pts_2 / pts_sha_2
+     (LayoutUIControl::SetMessage 0x8063DCBC: BMG 9700 "Race Rating", 9701 for a battle's). The new
+     rows got neither (the layout's default shows red_null). Now each new row gets both hidden and
+     the label of the page's own rows (their FillVRControl's type), with the page's pane name
+     strings checked first. The globe's second row also waits for the page's own bubbles now
+     (play-test: they showed on the character pages behind it, before the search). vr24-b (f3
+     -Worldwide -Fakes 22 -Show): the new bubbles show with page 0x8F, not on 0x6B-0x6D; both
+     games' new rows get the label 9700; 2 races of 24 humans.
    - **The vote page past 12 (10.12.2026, `netplay_wfc.cpp`, `netplay_lobby.cpp`, `netplay.cpp`):**
      play-test 09.12: "1/12, then 12 voters" in a room of 24; players past the host's view voted
      for nothing. Each game now sends its course vote (SELECTHandler +30; 0x43 none, -1 random)

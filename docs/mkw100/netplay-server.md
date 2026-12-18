@@ -68,7 +68,7 @@ that much later.
 ### Newcomers (watching, on by default)
 
 A player who comes to a room while it races watches that race in the game's live view (switch
-racers with left / right), then joins the next one. `Host-OnlineServer.cmd -NoWatching` (the
+racers with A / B), then joins the next one. `Host-OnlineServer.cmd -NoWatching` (the
 server's `--no-watching`) makes them wait on the search or room page instead. The in-game panel's
 "Host a room" tab has the same choice.
 

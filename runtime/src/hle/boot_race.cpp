@@ -506,6 +506,11 @@ std::vector<uint8_t> g_seriesPlaces;
 
 // The series so far into the menu scenario: each racer's previous score (+0xD8) and total (+0xDA),
 // the start position from the last race (+0xE1), and the race number (+0xB6C).
+// The last place goes into +0xE2 too: RaceConfig::Scenario::initRace (player_slots.cpp, past 12)
+// copies +0xE2 over +0xE1 as the race starts. A friend room newcomer who only watched the last race
+// had none there (play-test 18.12.2026, watch100-a): every start rank 0, which Raceinfo's ctor
+// indexes its position table with (one entry before it: the heap's corruption in the play-test),
+// then "racer 0 has rank 0 of 100".
 static void WriteSeriesPoints(uint32_t racedata) {
     const uint32_t scenario = racedata + kMenuScenarioOffset;
     for (uint32_t i = 0; i < std::max(g_players, kPlayerCount); ++i) {
@@ -513,7 +518,10 @@ static void WriteSeriesPoints(uint32_t racedata) {
         const uint16_t total = g_seriesRace > 0 && i < g_seriesTotals.size() ? g_seriesTotals[i] : 0;
         Memory::Write16(player + 0xD8, total);
         Memory::Write16(player + 0xDA, total);
-        if (g_seriesRace > 0 && i < g_seriesPlaces.size() && g_seriesPlaces[i] != 0) Memory::Write8(player + 0xE1, g_seriesPlaces[i]);
+        if (g_seriesRace > 0 && i < g_seriesPlaces.size() && g_seriesPlaces[i] != 0) {
+            Memory::Write8(player + 0xE1, g_seriesPlaces[i]);
+            Memory::Write8(player + 0xE2, g_seriesPlaces[i]);
+        }
     }
     Memory::Write8(scenario + 0xB6C, uint8_t(g_seriesRace));
 }
@@ -528,6 +536,19 @@ static void SetUpSeriesRace(CpuContext*) {
         g_seriesPlaces.clear();
     }
     WriteSeriesPoints(racedata);
+    {  // the grid each game sets up (start positions +0xE1): a newcomer's must match the racers'
+        const uint32_t count = std::max(g_players, kPlayerCount);
+        uint32_t unset = 0, hash = 2166136261u;
+        for (uint32_t i = 0; i < count; ++i) {
+            const uint8_t place = Memory::Read8(PlayerSlots::PlayerAddress(racedata, scenario, i) + 0xE1);
+            unset += place == 0 || place > count ? 1 : 0;
+            hash = (hash ^ place) * 16777619u;
+        }
+        RT_LOGF("boot-race", "netplay series: start places racer 0 %u, racer 1 %u, racer 2 %u; %u of %u out of range; grid hash %08X\n",
+                Memory::Read8(PlayerSlots::PlayerAddress(racedata, scenario, 0) + 0xE1),
+                Memory::Read8(PlayerSlots::PlayerAddress(racedata, scenario, 1) + 0xE1),
+                Memory::Read8(PlayerSlots::PlayerAddress(racedata, scenario, 2) + 0xE1), unset, count, hash);
+    }
     RT_LOGF("boot-race", "netplay series: race %d (race number %u), points so far: racer 0 %u, racer 1 %u, racer 2 %u\n",
             g_seriesRace + 1, Memory::Read8(scenario + 0xB6C),
             Memory::Read16(PlayerSlots::PlayerAddress(racedata, scenario, 0) + 0xD8),
@@ -547,13 +568,13 @@ bool StartMenuRace(CpuContext* ctx) {
     if (g_battle && g_seriesRace >= 0 && Netplay::WfcRoom()) {
         const uint32_t global = Memory::Read32(sectionMgr + 0x98);
         if (global != 0) {
-            Memory::Write32(global + 0x64, Netplay::kWfcGpRaces);
+            Memory::Write32(global + 0x64, Netplay::GpRaces());
             if (g_seriesRace == 0) {
                 Memory::Write32(global + 0x68, 0);
                 Memory::Write32(global + 0x6C, 0);
             }
             RT_LOGF("boot-race", "netplay battle: round %d of %u (team wins red %u, blue %u)\n", g_seriesRace + 1,
-                    Netplay::kWfcGpRaces, Memory::Read32(global + 0x68), Memory::Read32(global + 0x6C));
+                    Netplay::GpRaces(), Memory::Read32(global + 0x68), Memory::Read32(global + 0x6C));
         }
     }
     const uint32_t section = RaceSection();

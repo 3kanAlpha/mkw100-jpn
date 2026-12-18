@@ -281,6 +281,12 @@ void DrawSettings() {
         SetDesiredCount(count);
     }
     ImGui::TextUnformatted("Applies when starting a new single-player VS series.");
+    int gpRaces = int(Netplay::GpRacesSetting());
+    ImGui::SetNextItemWidth(240);
+    if (ImGui::SliderInt("Online friend room GP races", &gpRaces, 1, int(Netplay::kWfcGpRacesMax), "%d", ImGuiSliderFlags_AlwaysClamp)) {
+        Netplay::SetGpRacesSetting(uint32_t(gpRaces));
+    }
+    ImGui::TextUnformatted("When you host a friend room: from its next GP (racers and laps go with it too).");
     int lapCount = laps.load();
     if (!RuntimeProduct::IsRetroRewind()) {
         ImGui::SetNextItemWidth(240);
@@ -1337,9 +1343,11 @@ void PollFinishNow(CpuContext* ctx) {
                 if (p >= 0x80000000u && (Memory::Read32(p + 0x38) & 2)) ++finished;
             }
             if (leaderFrame == 0 && finished != 0) leaderFrame = frame;
+            const uint32_t testLimit = Netplay::RaceSeconds() * 60;  // the host's, the same on every game
             const char* why = nullptr;
             if (count >= 2 && finished != 0 && finished + 1 >= count) why = "every racer but one finished";
             else if (leaderFrame && frame == leaderFrame + kAfterLeader) why = "30 s after the leader finished";
+            else if (testLimit && frame == startFrame + testLimit) why = "the host's test limit (MKW100_NETPLAY_TEST_RACE_SECONDS)";
             else if (frame == startFrame + kRaceLimit) why = "5:00 limit";
             if (why) {
                 RT_LOGF("netplay", "race frame %u: %s, ending the race\n", frame, why);

@@ -339,7 +339,7 @@ void Draw() {
                                          ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav;
         if (ImGui::Begin("###netplay-watching", nullptr, overlay)) {
             ImGui::TextUnformatted("WATCHING - the room is racing. You join the next race.");
-            ImGui::TextUnformatted("Live. Left / right (D-pad or stick): switch racer");
+            ImGui::TextUnformatted("Live. A / B: switch racer");
         }
         ImGui::End();
     }
