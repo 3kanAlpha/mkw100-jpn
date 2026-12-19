@@ -983,15 +983,34 @@ void SendToLobby(const std::vector<uint8_t>& datagram) {
 // The keepalive: a game whose thread waits (a lockstep race waiting for a human, up to 60 s; play-test
 // ww-play-c) does not Poll, and the lobby drops a member quiet for kGone. While this game is in a
 // group, a thread of its own pings when the game thread has not for two ping periods.
+// A game thread that has not polled for kStuck is stuck for good (no wait of its own lasts that long),
+// so the pings stop: the lobby drops this game and the room goes on without it (joinlate-a: a
+// newcomer frozen loading its watched race held the room's vote until the host's game left).
+constexpr auto kStuck = std::chrono::seconds(90);
 std::atomic<bool> g_keepAlive{false};
 std::atomic<int64_t> g_lastPing{0};  // Clock ticks of the last Ping or Search sent
+std::atomic<int64_t> g_lastPoll{0};  // Clock ticks of the game thread's last Poll
 
 void KeepAliveThread() {
     const int64_t late = std::chrono::duration_cast<Clock::duration>(kPingEvery * 2).count();
+    // DIAG MKW100_NETPLAY_TEST_STUCK_SECONDS=N: another limit (a long one: what the room does on its own).
+    static const char* stuckText = std::getenv("MKW100_NETPLAY_TEST_STUCK_SECONDS");
+    const auto stuckSeconds = stuckText && stuckText[0] ? std::chrono::seconds(std::atoi(stuckText)) : kStuck;
+    const int64_t stuck = std::chrono::duration_cast<Clock::duration>(stuckSeconds).count();
+    bool quiet = false;
     for (;;) {
         std::this_thread::sleep_for(std::chrono::milliseconds(500));
         if (!g_keepAlive.load()) continue;
         const int64_t now = Clock::now().time_since_epoch().count();
+        if (now - g_lastPoll.load() >= stuck) {
+            if (!quiet) {
+                quiet = true;
+                RT_LOGF("netplay", "lobby: the game thread has not run for %lld s; no more keepalive pings (the room goes on without this game)\n",
+                        static_cast<long long>(stuckSeconds.count()));
+            }
+            continue;
+        }
+        quiet = false;
         if (now - g_lastPing.load() < late) continue;
         g_lastPing.store(now);
         SendToLobby(Datagram<SearchBody>(LobbyKind::Ping, kNoAid, 0, nullptr));
@@ -1075,6 +1094,7 @@ void Suspend(bool suspended) {
 void Poll(std::vector<Packet>& received) {
     if (!g_client.active || g_client.socket == kNoSocket) return;
     const auto now = Clock::now();
+    g_lastPoll.store(now.time_since_epoch().count());
     const bool inGroup = g_client.group.id != 0;
     if (now - g_client.lastSent >= (inGroup ? std::chrono::duration_cast<Clock::duration>(kPingEvery) : kSearchEvery)) {
         g_client.lastSent = now;

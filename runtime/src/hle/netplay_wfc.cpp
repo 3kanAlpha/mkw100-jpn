@@ -21,6 +21,7 @@
 #include "abi_bridge.h"
 #include "guest_function_imports.h"
 #include "memory.h"
+#include "recomp_mod_loader.h"
 #include "runtime_log.h"
 
 #include <algorithm>
@@ -34,6 +35,7 @@
 #include <cstring>
 #include <random>
 #include <string>
+#include <thread>
 #include <vector>
 
 extern "C" void OS__GetTime_HLE(CpuContext* ctx);  // os_time.cpp
@@ -104,6 +106,9 @@ bool Flag(const char* name) {
     const char* value = std::getenv(name);
     return value && value[0] && value[0] != '0';
 }
+
+// When the vote's waiting page (0x50) last showed, for the log of a room left from it.
+std::chrono::steady_clock::time_point g_voteWaitShown{};
 
 uint32_t Controller() {
     const uint32_t controller = Memory::Read32(kController);
@@ -550,7 +555,17 @@ void RoomPump(CpuContext* ctx) {
         Memory::Write32(controller + kControllerRoomType, 0);
         Memory::Write32(controller + kControllerAction, 0);
         *ctx = saved;
-        RT_LOGF("netplay", "wfc: left the room\n");
+        {
+            uint32_t section = 0, page = 0;
+            Where(section, page);
+            const auto shown = g_voteWaitShown;
+            if (shown != std::chrono::steady_clock::time_point{}) {
+                RT_LOGF("netplay", "wfc: left the room (the game asked: section 0x%X, page 0x%X, %.0f s after the vote's waiting page showed)\n",
+                        section, page, std::chrono::duration<double>(std::chrono::steady_clock::now() - shown).count());
+            } else {
+                RT_LOGF("netplay", "wfc: left the room (the game asked: section 0x%X, page 0x%X)\n", section, page);
+            }
+        }
         return;
     case 2:
         // The stock host closes the room 40 s after its search; while a room race runs it stays open
@@ -880,7 +895,12 @@ void RaceRoomFrame(CpuContext* ctx, uint32_t section) {
     RT_LOGF("netplay", "wfc: the vote chose course 0x%02X; starting the room's %s (%u racers%s)\n", unsigned(course),
             battle == 2 ? "coin battle" : battle ? "balloon battle" : teams ? "team VS race" : "race", racers,
             friendRoom ? (", GP race " + std::to_string(series + 1) + " of " + std::to_string(gpLength)).c_str() : "");
-    Netplay::WfcRoomStart(uint32_t(course), racers, series, battle, teams, friendRoom ? gpLength : 0);
+    // DIAG MKW100_NETPLAY_TEST_COURSE=<id>: the host's test game races that course whatever the vote
+    // chose (the vote pages still show theirs): a course-dependent fault, every run.
+    static const long testCourse = [] { const char* t = std::getenv("MKW100_NETPLAY_TEST_COURSE"); return t && t[0] ? std::strtol(t, nullptr, 0) : -1L; }();
+    const uint32_t raced = testCourse >= 0 ? uint32_t(testCourse) : uint32_t(course);
+    if (raced != uint32_t(course)) RT_LOGF("netplay", "wfc test: course 0x%02X instead\n", raced);
+    Netplay::WfcRoomStart(raced, racers, series, battle, teams, friendRoom ? gpLength : 0);
 }
 
 // ---- The friend room host's racer count, on the room page ----
@@ -1860,9 +1880,56 @@ void FriendRoomLog() {
 }
 }  // namespace NetplayWfcImpl
 
+namespace NetplayWfcImpl {
+// Stall watchdog: once the game thread has run no frame (WfcFrame) for 30 s, a thread of its own logs
+// where the game's code is: the translation running, its LR and the guest stack's saved LRs, a few
+// samples, once a stall (joinlate-a: a newcomer stopped for good at its watched race's load, page
+// 0x93, and left no clue; the room's vote waited on it).
+void StallWatchdog(CpuContext* ctx) {
+    static std::atomic<uint32_t> frames{0};
+    static std::atomic<CpuContext*> context{nullptr};
+    context.store(ctx);
+    frames.fetch_add(1);
+    static const bool started = [] {
+        std::thread([] {
+            uint32_t last = 0;
+            int quiet = 0;
+            for (;;) {
+                std::this_thread::sleep_for(std::chrono::seconds(1));
+                const uint32_t now = frames.load();
+                // The end of a stall it logged: how long it was (the lobby keepalive gives up at 90 s,
+                // the stock vote at 180 s: how close healthy stalls come).
+                if (now != last && quiet >= 30)
+                    RT_LOGF("netplay", "wfc: game frames again after about %d s without one (frame %u)\n", quiet, now);
+                quiet = now == last ? quiet + 1 : 0;
+                last = now;
+                if (quiet != 30) continue;
+                CpuContext* stalled = context.load();
+                for (int sample = 0; sample < 3 && stalled; ++sample) {
+                    char line[256];
+                    int at = std::snprintf(line, sizeof(line), "wfc: no game frame for 30 s (after frame %u): active 0x%08X lr 0x%08X, saved LRs", now,
+                                           RecompMod::CurrentTranslatedExecutionAddress(), uint32_t(stalled->lr));
+                    uint32_t sp = uint32_t(stalled->gpr[1]);
+                    for (int f = 0; f < 8 && GuestRam(sp) && at > 0 && at < int(sizeof(line)) - 12; ++f) {
+                        sp = Memory::Read32(sp);
+                        if (!GuestRam(sp)) break;
+                        at += std::snprintf(line + at, sizeof(line) - at, " 0x%08X", Memory::Read32(sp + 4));
+                    }
+                    RT_LOGF("netplay", "%s\n", line);
+                    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+                }
+            }
+        }).detach();
+        return true;
+    }();
+    (void)started;
+}
+}  // namespace NetplayWfcImpl
+
 void Netplay::WfcFrame(CpuContext* ctx) {
     using namespace NetplayWfcImpl;
     if (!WfcMenus()) return;
+    StallWatchdog(ctx);
     NetplayWfcShowCountDown(ctx);
     uint32_t section = 0, page = 0;
     Where(section, page);
@@ -2033,7 +2100,26 @@ void Netplay::WfcSectionPages(CpuContext* ctx, uint32_t section) {
 bool g_countDownWanted = false;
 
 void Netplay::WfcPageActivated(CpuContext*, uint32_t page) {
-    if (Memory::Read32(page + 4) != kPageResultsMenu || !Netplay::WfcRoom() || !Netplay::MenuRace()) return;
+    const uint32_t id = Memory::Read32(page + 4);
+    if (id == 0x50) NetplayWfcImpl::g_voteWaitShown = std::chrono::steady_clock::now();
+    // DIAG MKW100_NETPLAY_TEST_FREEZE_PAGE=<id>[@<section>]: the game thread stops for good once that
+    // page shows (in that section) (a game frozen in the room, as joinlate-a's newcomer on 0x93): what
+    // the room does without it. 0x50@0x60: on the friend room vote's waiting page (0x50 shows while
+    // logging in too).
+    static long freezeSection = -1;
+    static const long freezePage = [] {
+        const char* t = std::getenv("MKW100_NETPLAY_TEST_FREEZE_PAGE");
+        if (!t || !t[0]) return -1L;
+        if (const char* at = std::strchr(t, '@')) freezeSection = std::strtol(at + 1, nullptr, 0);
+        return std::strtol(t, nullptr, 0);
+    }();
+    uint32_t section = 0, top = 0;
+    if (freezePage >= 0) NetplayWfcImpl::Where(section, top);
+    if (freezePage >= 0 && id == uint32_t(freezePage) && (freezeSection < 0 || section == uint32_t(freezeSection))) {
+        RT_LOGF("netplay", "wfc test: page 0x%X (section 0x%X): this game's thread stops here for good\n", id, section);
+        for (;;) std::this_thread::sleep_for(std::chrono::seconds(1));
+    }
+    if (id != kPageResultsMenu || !Netplay::WfcRoom() || !Netplay::MenuRace()) return;
     g_countDownWanted = true;
 }
 

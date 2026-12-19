@@ -684,10 +684,44 @@ friend room's page) until the race was over. Now it watches the race:
   live-m (frame 6720), join-cover-b (2040, before it caught up or switched racers) and joinlate-b
   (2400); other watch runs agreed at every check. Only the watcher's view of that race (and its
   results) are wrong; its next race starts from the host's Start and agreed every time.
-  Open: in joinlate-a the PC's controller went to sleep (`aurora::gamepad` "Removed controller")
-  while the host's game was on the vote page, and the host's game left the room at once (no MKW100
-  code reacts to a removed pad online: the stock pages' way?); the room closed for everyone.
-  Its bot2 also stopped at the watched race's load (page 0x93, no more log lines for 4 min); once.
+  19.12.2026: desyncs came on hazard courses (0x19 GBA Bowser Castle 3, 0x1B GCN Mario Circuit),
+  not on 0x09. course-1b (f3 with `MKW100_NETPLAY_TEST_COURSE=0x1B`, trace every 10 frames, joined
+  at 255, caught up at 2577): the first difference was at frame 1940 and in one CPU only (racer 8,
+  lap 1 at (-24366, 26234)), which slowed sharply in the racers' games as if hit, and drove on at
+  full speed in the watcher's; no kart was within 360 units. So a course object did something else
+  in the watcher's game. Not the half-rate path: an offline 24-CPU race on 0x1B (scratchpad rc,
+  `--race-cpu --headless --lockstep`) at full rate and at forced half rate had the same trajectory
+  at every 600 frames to 4200, and the same result. Two watchers of one race (f3
+  `-FullRateWatcher`: g3 joins with g2, `MKW100_NETPLAY_TEST_WATCH_FULL_RATE=1` draws every frame
+  while catching up) agreed with the racers in watch2-b (that race had no such hit). Suspect next:
+  the live view's cameras (an object that moves or collides by what a camera sees; the 59 ClipInfo
+  callers left alone on 08.12 were swept with the karts' own cameras, not the live view's). Test:
+  f3 `-FullRateWatcher -G3Env MKW100_NETPLAY_WATCH_CAMERA=0` on hazard courses until one watcher
+  of a race desyncs and the other does not.
+  **A frozen game no longer holds the room (19.12.2026).** In joinlate-a the host's game left the room
+  from its vote page and the room closed for everyone. The PC's controller went to sleep then too,
+  but that was not it: netplay reads a missing pad as connected and idle (`Netplay::FilterPads`), the
+  test games' pad 0 as well (`WfcTestPad`), and the gamepad Wii Remote emulation uses only gamepads on
+  the Wii Remote ports. The newcomer (bot2) had stopped for good at its watched race's load (page
+  0x93) and stayed in the lobby's group: its keepalive thread (`netplay_lobby.cpp`, for a game
+  thread that waits, up to 60 s in a lockstep race) kept pinging, so the room's vote waited on it
+  until the stock host gave up (controller action 1, leave). Now the keepalive stops once the game
+  thread has not polled the lobby for 90 s (`kStuck`): the lobby times the game out and the room goes
+  on without it. freeze-a (f3 `-JoinFile -G2Freeze 0x93`: `MKW100_NETPLAY_TEST_FREEZE_PAGE` stops a
+  game's thread once that page shows; 24 racers, 60 s races, GP of 2): bot2 froze at 0x93, its
+  keepalive stopped 90 s later, the host's vote page showed, "member 2 timed out", the vote chose
+  its course and race 2 ran with the two others. The stock vote has a limit of its own: with the
+  cutoff moved to 300 s (`MKW100_NETPLAY_TEST_STUCK_SECONDS`), a game frozen on the friend room
+  vote's waiting page (`-G2Freeze 0x50@0x60`; 0x50 shows while logging in too) held the others' vote
+  for 180 s, then both asked to leave and the room closed (freeze-vote-b). With 90 s (freeze-vote-c)
+  the lobby dropped it about 100 s in and race 2 ran with the other two: 80 s to spare. "wfc: left
+  the room" now says the section, page and seconds since the vote's waiting page showed. A stall watchdog (`netplay_wfc.cpp`
+  `StallWatchdog`) logs, once the game thread has run no frame for 30 s, the translation running,
+  its LR and the guest stack's saved LRs (freeze-a: lr 0x80622DEC, the page activation), and once
+  frames come again, "wfc: game frames again after about N s" (how close healthy stalls come). Healthy
+  games under heavy load showed it too (watch2-b: 4 test games and another race on the PC, a member
+  loading its race, a newcomer on page 0x85) but none came near 90 s. The freeze itself (bot2 at
+  0x93 in joinlate-a) came once; the watchdog will show where if it comes again.
 
 ## One native an address (18.12.2026)
 

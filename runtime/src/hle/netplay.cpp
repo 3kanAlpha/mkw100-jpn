@@ -2163,7 +2163,10 @@ namespace {
 // within a few frames of them, at the race's own pace with sound again.
 void NetplayWatchFast(bool fast, uint32_t frame, CpuContext* ctx) {
     if (fast == g_watchFast) return;
-    LocalVs::ForceHalfRate(ctx, fast);  // the game's own half-rate rendering: a frame drawn of two
+    // DIAG MKW100_NETPLAY_TEST_WATCH_FULL_RATE=1: catching up draws every frame (desync hunting: a
+    // second watcher of the same race, the half-rate path against none).
+    static const bool fullRate = std::getenv("MKW100_NETPLAY_TEST_WATCH_FULL_RATE") != nullptr;
+    if (!fullRate) LocalVs::ForceHalfRate(ctx, fast);  // the game's own half-rate rendering: a frame drawn of two
     g_watchFast = fast;
     if (fast) {
         g_watchFastSince = std::chrono::steady_clock::now();
