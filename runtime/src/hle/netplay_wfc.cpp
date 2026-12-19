@@ -246,6 +246,23 @@ bool FriendRoomStart(CpuContext* ctx, uint32_t mode) {
     return true;
 }
 
+// MKW100_NETPLAY_WFC_TEST_JOIN_FILE: a joiner waits on its friend list until that file exists (the
+// play-test script makes it once the host's race runs: a newcomer mid-race, seen from the host).
+bool TestJoinAllowed() {
+    static const char* file = std::getenv("MKW100_NETPLAY_WFC_TEST_JOIN_FILE");
+    static bool allowed = !file || !file[0], logged = false;
+    if (allowed) return true;
+    if (std::FILE* f = std::fopen(file, "rb")) {
+        std::fclose(f);
+        allowed = true;
+        RT_LOGF("netplay", "wfc test: %s is there: joining the friend's room\n", file);
+    } else if (!logged) {
+        logged = true;
+        RT_LOGF("netplay", "wfc test: waiting on the friend list until %s is there\n", file);
+    }
+    return allowed;
+}
+
 void TestPressFriends(CpuContext* ctx, uint32_t page, uint32_t id, bool host) {
     static bool pressedMain = false, pressedFriends = false, pressedFriend = false, pressedJoin = false;
     static bool pressedStart = false;
@@ -275,7 +292,7 @@ void TestPressFriends(CpuContext* ctx, uint32_t page, uint32_t id, bool host) {
         } else {
             MKW_GUEST_NEXT(8064D0A0)(ctx);  // Pages::WFCFriendsMenu::OnRosterButtonClick
         }
-    } else if (id == kPageFriendList && !host && !pressedFriend) {
+    } else if (id == kPageFriendList && !host && !pressedFriend && TestJoinAllowed()) {
         // The first button is the first friend in the list's order (friends in rooms first).
         const uint32_t button = page + kFriendListFirstButton;
         const uint32_t friendIndex = Memory::Read32(button + kFriendButtonIndex);

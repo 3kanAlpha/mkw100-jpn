@@ -21,6 +21,7 @@
 #   .\scripts\mkw100\play-netplay-menu.ps1 -Windows 1 -Bot friend-host [-StartPlayers N] [-Mode 0-3]
 #   .\scripts\mkw100\play-netplay-menu.ps1 -Windows 1 -Bot friend-host -FakePlayers 21 -ShowFakes
 #   .\scripts\mkw100\play-netplay-menu.ps1 -Windows 1 -Bot friend-late [-Mode 0-3]
+#   .\scripts\mkw100\play-netplay-menu.ps1 -Windows 1 -Bot friend-join-late -RaceSeconds 60
 #
 # -Bot friend-join / friend-host (set -OnlinePages): a friend for the friend pages. Your window and the
 #               bot keep their saves between runs (build-logs/netplay/friend-saves), so friend codes
@@ -34,6 +35,10 @@
 #               you. The script beeps twice when their race starts; join then (your friend list >
 #               the bot > Join): you come in mid-race, watch it, then pick your racer and join the
 #               GP's next race. (Not with -Lobby.)
+#               friend-join-late: as friend-join, and a second bot (bot2) waits on its friend list
+#               until your room's first race has run for 5 s, then joins: a newcomer mid-race seen
+#               from the host (it watches, then picks its racer and joins your next race; your vote
+#               waits for it). (Not with -Lobby.)
 #
 # -OnlinePages: the Nintendo WFC button opens the game's own online pages on MKW100's online
 #               (MKW100_NETPLAY_WFC=1, netplay_wfc.cpp) instead of the online panel.
@@ -75,7 +80,7 @@
 param(
     [string]$Name = '',
     [ValidateRange(0, 4)][int]$Windows = 2,
-    [ValidateSet('none', 'join', 'host', 'worldwide', 'worldwide-late', 'friend-join', 'friend-host', 'friend-late')][string]$Bot = 'none',
+    [ValidateSet('none', 'join', 'host', 'worldwide', 'worldwide-late', 'friend-join', 'friend-host', 'friend-late', 'friend-join-late')][string]$Bot = 'none',
     # -Bot friend-host: the bot starts its room once it has this many players (the lobby's totals).
     [ValidateRange(2, 100)][int]$StartPlayers = 2,
     # -Bot friend-*: the bot's friend room mode (0 VS, 1 team VS, 2 balloon battle, 3 coin battle).
@@ -110,6 +115,7 @@ if ($worldwide -and $FakePlayers -gt 22) { throw '-FakePlayers: at most 22 with 
 # friend-late: the bot hosts as with friend-host, and starts with the second bot, without you.
 $friendHost = $Bot -eq 'friend-host' -or $Bot -eq 'friend-late'
 if ($Bot -eq 'friend-late' -and $Lobby) { throw '-Bot friend-late needs the bot''s own lobby (no -Lobby)' }
+if ($Bot -eq 'friend-join-late' -and $Lobby) { throw '-Bot friend-join-late needs the bot''s own lobby (no -Lobby)' }
 # friend-host with fake players: a second bot joins the room too (the puppets' template, see above).
 $secondBot = ($Bot -eq 'friend-host' -and $FakePlayers -gt 0) -or $Bot -eq 'friend-late'
 if ($secondBot) {
@@ -134,6 +140,7 @@ if (!(Test-Path -LiteralPath $save)) { throw "Missing the stage's save: $save" }
 if (!$Name) { $Name = 'menu-' + (Get-Date -Format 'MMdd-HHmmss') }
 $out = Join-Path $repo "build-logs/netplay/$Name"
 for ($n = 2; Test-Path $out; ++$n) { $out = Join-Path $repo "build-logs/netplay/$Name-$n" }
+$joinFlag = Join-Path $out 'bot2-join-now.txt'  # friend-join-late: the second bot joins once it is there
 New-Item -ItemType Directory -Force $out | Out-Null
 if ($worldwide -or $friendBot -or $Lobby) { $OnlinePages = $true }
 # Friend tests keep both saves between runs: friend codes and registered friends stay.
@@ -396,6 +403,8 @@ if ($friendBot -and $windowProcs.Count -gt 0) {
                 Write-Host '  The bot opens a room: Friends > your friend list > the bot > Join.' -ForegroundColor Green
             } elseif ($Bot -eq 'friend-host') {
                 Write-Host '  The bot opens a room. Wait: a second bot and the fake players join it first.' -ForegroundColor Yellow
+            } elseif ($Bot -eq 'friend-join-late') {
+                Write-Host '  Then Friends > Create Room: the bot joins it. Start from the room page; a second bot joins 5 s into your first race.' -ForegroundColor Green
             } else {
                 Write-Host '  Then Friends > Create Room: the bot joins it. Start from the room page.' -ForegroundColor Green
             }
@@ -407,6 +416,13 @@ if ($friendBot -and $windowProcs.Count -gt 0) {
                     MKW100_NETPLAY_WFC_TEST_FRIENDS = 'join' }
                 Start-Bot 'bot2' @('--headless', '--boot-menu', '--race-auto', '--netplay-name=bot2') $environment2 (Join-Path $friendSaves 'bot2')
                 $bot2Process = $script:helpers[-1]
+            }
+            if ($Bot -eq 'friend-join-late') {
+                # The second bot starts now and waits on its friend list (you, and the bot from
+                # friend-late runs: both lead to your room) until the script makes $joinFlag.
+                $environment2 = @{ MKW100_NETPLAY_WFC_TEST = '1'; MKW100_NETPLAY_WFC_TEST_FRIEND = $yourProfile;
+                    MKW100_NETPLAY_WFC_TEST_FRIENDS = 'join'; MKW100_NETPLAY_WFC_TEST_JOIN_FILE = $joinFlag }
+                Start-Bot 'bot2' @('--headless', '--boot-menu', '--race-auto', '--netplay-name=bot2') $environment2 (Join-Path $friendSaves 'bot2')
             }
             if ($FakePlayers -gt 0 -and !$Lobby) {
                 # The fake players join the room your game opens, or the bot's (the bot's lobby names
@@ -462,6 +478,19 @@ if ($friendBot -and $windowProcs.Count -gt 0) {
                     [Console]::Beep(1175, 400)
                 } else {
                     Write-Host "The bots did not start racing (see $botLog and bot2\stderr.txt)." -ForegroundColor Red
+                }
+            }
+            if ($Bot -eq 'friend-join-late') {
+                if (Wait-LogLine $windowLog 'race 1 starts from the menu' 1800) {
+                    Start-Sleep -Seconds 5
+                    Set-Content -Path $joinFlag -Value 'join' -Encoding ascii
+                    Write-Host 'The second bot joins your race now: keep racing. It watches, and after the results it picks its racer and joins your next race.' -ForegroundColor Green
+                    Write-Host '  Watch your own screen: the results, then the vote as always (it waits for the newcomer), no room page, no Start.' -ForegroundColor Green
+                    [Console]::Beep(880, 300)
+                    Start-Sleep -Milliseconds 150
+                    [Console]::Beep(1175, 400)
+                } else {
+                    Write-Host 'Your room''s race did not start; the second bot did not join.' -ForegroundColor Red
                 }
             }
         } else {

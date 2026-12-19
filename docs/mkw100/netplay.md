@@ -675,6 +675,19 @@ friend room's page) until the race was over. Now it watches the race:
   racers, 120 s races, GP of 2): watched race 1 (caught up at 142 frames/s, racer switches), cover
   on after the results, the Start the room page's first frame, cover off at 0x6B, vote, race 2
   with 3 humans (3 races agree); speedometers on every game, no duplicate natives.
+  The host's view (19.12.2026): `play-netplay-menu.ps1 -Bot friend-join-late` (you host, the bot
+  joins; bot2 waits on its friend list, `MKW100_NETPLAY_WFC_TEST_JOIN_FILE`, until the script makes
+  that file 5 s into your first race, then joins). Headless the same with f3 `-JoinFile`: joinlate-b
+  (24 racers, 60 s races, GP of 2): bot2 came at race frame 575, caught up at 1758 (119 frames/s),
+  cover, raced races 2-4 as slot 2 (3 races agree); the host went results, vote, as always.
+  Open: **watcher desyncs**. The relay's check of a watcher's race found it off the racers' in
+  live-m (frame 6720), join-cover-b (2040, before it caught up or switched racers) and joinlate-b
+  (2400); other watch runs agreed at every check. Only the watcher's view of that race (and its
+  results) are wrong; its next race starts from the host's Start and agreed every time.
+  Open: in joinlate-a the PC's controller went to sleep (`aurora::gamepad` "Removed controller")
+  while the host's game was on the vote page, and the host's game left the room at once (no MKW100
+  code reacts to a removed pad online: the stock pages' way?); the room closed for everyone.
+  Its bot2 also stopped at the watched race's load (page 0x93, no more log lines for 4 min); once.
 
 ## One native an address (18.12.2026)
 
