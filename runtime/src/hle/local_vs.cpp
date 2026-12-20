@@ -1251,6 +1251,45 @@ void PollFinishNow(CpuContext* ctx) {
 }
 } // namespace LocalVs
 
+// GMData::vf_0x24 (0x80533C34 PAL / 0x805335B4 NTSC-J): called by Raceinfo::EndPlayerRace once
+// CanRaceEnd() is true. While finishedCount (r4) < playerCount (r5), it calls GMData::vf_0x0C
+// (0x80535DE8 PAL), which loops over unfinished players and calls RaceinfoPlayer::UpdateRealLocal
+// -> EndRace -> EndPlayerRace -> vf_0x24 again before Raceinfo::stage is set to 3. With up to 254
+// unfinished CPUs that recurses 254 levels deep (~45 KB of the 64 KB guest main stack + ~280 KB
+// host stack). Guard re-entry above 12 racers so the outer vf_0x0C loop finishes every remaining
+// CPU iteratively in the exact same order, then returns 1 to let the outer EndPlayerRace advance
+// stage to 3.
+namespace {
+thread_local bool g_finishUnfinishedActive = false;
+thread_local uint32_t g_finishUnfinishedSkipped = 0;
+} // namespace
+
+extern "C" void LocalVs_FinishUnfinished_80533c34(CpuContext* ctx) {
+    const uint32_t finished = ctx->gpr[4];
+    const uint32_t total = ctx->gpr[5];
+    if (total <= 12) {
+        MKW_GUEST_NEXT(80533C34)(ctx);
+        return;
+    }
+    if (g_finishUnfinishedActive) {
+        ++g_finishUnfinishedSkipped;
+        ctx->gpr[3] = 0;
+        return;
+    }
+    struct Guard {
+        bool& active;
+        ~Guard() { active = false; }
+    } guard{g_finishUnfinishedActive};
+    g_finishUnfinishedActive = true;
+    g_finishUnfinishedSkipped = 0;
+    MKW_GUEST_NEXT(80533C34)(ctx);
+    if (g_finishUnfinishedSkipped > 0) {
+        RT_LOGF("local-vs", "flattened finish-all recursion: %u/%u already finished (%u re-entrant calls skipped)\n",
+                finished, total, g_finishUnfinishedSkipped);
+    }
+}
+REGISTER_NATIVE_WRAPPER_AS(0x80533C34, LocalVs_FinishUnfinished_80533c34, "LocalVs_FinishUnfinished_80533c34");
+
 extern "C" void LocalVs_Rank_807f4a08(CpuContext* ctx) {
     const uint32_t self=ctx->gpr[3];
     MKW_GUEST_NEXT(807F4A08)(ctx);
