@@ -21,7 +21,9 @@ enum class Build : uint8_t {
     None = 0,
     V6135 = 1,  // Retro Rewind 6.13.5: the addresses MKW100's sources name
     V6140 = 2,  // Retro Rewind 6.14.0
+    V6143 = 3,  // Retro Rewind 6.14.3
 };
+inline constexpr size_t kBuildCount = 3;
 
 struct BuildInfo {
     Build id;
@@ -39,23 +41,22 @@ constexpr BuildInfo Make(Build id, const char (&hex)[41], uint32_t internalVersi
     for (size_t i = 0; i < 20; ++i) b.sha1[i] = static_cast<uint8_t>(Hex(hex[2 * i]) << 4 | Hex(hex[2 * i + 1]));
     return b;
 }
-struct Pair {
-    uint32_t v6135;
-    uint32_t v6140;
+struct Row {
+    uint32_t addr[kBuildCount];  // indexed by uint8_t(Build) - 1
 };
 }  // namespace detail
 
 inline constexpr BuildInfo kBuilds[] = {
 #define MKW_RR_BUILD(id, sha1, internalVersion, name) detail::Make(Build(id), #sha1, internalVersion, name),
-#define MKW_RR_ADDR(a, b)
+#define MKW_RR_ADDR(a, b, c)
 #include "guest_abi/rr_versions.inc"
 #undef MKW_RR_ADDR
 #undef MKW_RR_BUILD
 };
 
-inline constexpr detail::Pair kPairs[] = {
+inline constexpr detail::Row kRows[] = {
 #define MKW_RR_BUILD(id, sha1, internalVersion, name)
-#define MKW_RR_ADDR(a, b) {0x##a##u, 0x##b##u},
+#define MKW_RR_ADDR(a, b, c) {{0x##a##u, 0x##b##u, 0x##c##u}},
 #include "guest_abi/rr_versions.inc"
 #undef MKW_RR_ADDR
 #undef MKW_RR_BUILD
@@ -67,22 +68,24 @@ inline constexpr uint32_t kModuleFirst = 0x81800000u;
 inline constexpr uint32_t kModuleEnd = 0x818AFA9Cu;
 constexpr bool InModule(uint32_t a) { return a >= kModuleFirst && a < kModuleEnd; }
 
-constexpr bool PairsAreValid() {
-    for (size_t i = 0; i < sizeof(kPairs) / sizeof(kPairs[0]); ++i) {
-        if (!InModule(kPairs[i].v6135)) return false;
+constexpr bool RowsAreValid() {
+    for (size_t i = 0; i < sizeof(kRows) / sizeof(kRows[0]); ++i) {
+        if (!InModule(kRows[i].addr[0])) return false;
         for (size_t j = 0; j < i; ++j)
-            if (kPairs[j].v6135 == kPairs[i].v6135 || kPairs[j].v6140 == kPairs[i].v6140) return false;
+            for (size_t col = 0; col < kBuildCount; ++col)
+                if (kRows[j].addr[col] == kRows[i].addr[col]) return false;
     }
     return true;
 }
-static_assert(PairsAreValid(), "rr_versions.inc: an address outside Retro Rewind's module, or listed twice");
+static_assert(RowsAreValid(), "rr_versions.inc: an address outside Retro Rewind's module, or listed twice");
 
 inline Build Current() noexcept { return static_cast<Build>(kMkwRetroRewindBuild); }
 
 constexpr uint32_t MapTo(uint32_t a, Build build) {
-    if (build != Build::V6140 || !InModule(a)) return a;
-    for (const detail::Pair& p : kPairs)
-        if (p.v6135 == a) return p.v6140;
+    const uint8_t idx = static_cast<uint8_t>(build);
+    if (idx <= 1 || idx > kBuildCount || !InModule(a)) return a;
+    for (const detail::Row& r : kRows)
+        if (r.addr[0] == a) return r.addr[idx - 1];
     return a;
 }
 

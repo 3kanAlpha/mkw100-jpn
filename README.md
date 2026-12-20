@@ -3,8 +3,8 @@
 大規模なオフラインレース（最大 255 人対戦）向けに WiiCompiled（マリオカート Wii 静的リコンパイラ）をフォークしたプロジェクトです。自分のゲームファイルを使い、自分の PC 上でソースコードからビルドして遊びます。
 
 > [!NOTE]
-> このブランチ（`ntsc-j-support`）では、**ベースゲーム（MKW100 本体）が PAL 版（`RMCP01`）に加えて日本版 NTSC-J（`RMCJ01`）ディスクにも対応**しています。入力の `main.dol` / `StaticR.rel` からリージョンを自動判定してビルドします。  
-> ※ Retro Rewind や Item Fever などの追加 Mod ビルドは、現時点では PAL 版（`RMCP01`）のみ対応しています。
+> このブランチ（`ntsc-j-support`）では、**ベースゲーム（MKW100 本体）および Retro Rewind（`6.14.3`）が PAL 版（`RMCP01`）に加えて日本版 NTSC-J（`RMCJ01`）ディスクにも対応**しています。入力の `main.dol` / `StaticR.rel` からリージョンを自動判定してビルドします。  
+> ※ その他の追加 Mod ビルド（Item Fever、Retro Rewind + Item Fever、Formula Kart Wii、8 人画面分割、Insane Kart Wii）は、現時点では PAL 版（`RMCP01`）のみ対応しています。
 
 ## 主な機能
 
@@ -22,9 +22,9 @@
 
 オンライン対戦には対応していません（インストーラーによってネットワーク機能は無効化されます）。
 
-### Retro Rewind（PAL 版のみ対応）
+### Retro Rewind（PAL 版 / 日本版 NTSC-J 対応）
 
-同じチェックアウトから、手元の Retro Rewind 6 パックを使って Retro Rewind 版もビルドできます（オフライン専用、Retro WFC なし）。最大 **160 人対戦**に対応します。CPU のカスタムスキンは 100 人目まで適用され、それ以降は標準の見た目になります（スキンごとに大きなカートアーカイブを読み込むため、128 体分をメモリに収められないためです）。Retro Rewind の Knockout、Lap Knockout、Royale モードも 13 人以上に対応しており、Lap Knockout は最大 50 周・1 周あたりの脱落数 1〜25 人（`F10` → **Local VS**）を指定できます。
+同じチェックアウトから、手元の Retro Rewind 6 パックを使って Retro Rewind 版もビルドできます（オフライン専用、Retro WFC なし）。PAL 版（`6.13.5` / `6.14.0` / `6.14.3`）および日本版 NTSC-J（`6.14.3`）に対応し、最大 **160 人対戦**が可能です。CPU のカスタムスキンは 100 人目まで適用され、それ以降は標準の見た目になります（スキンごとに大きなカートアーカイブを読み込むため、128 体分をメモリに収められないためです）。Retro Rewind の Knockout、Lap Knockout、Royale モードも 13 人以上に対応しており、Lap Knockout は最大 50 周・1 周あたりの脱落数 1〜25 人（`F10` → **Local VS**）を指定できます。
 
 **Character Expansion**（YouthfulAngelF 氏）など Retro Rewind フォルダ内に導入するキャラクタースキンパックは、特別なインストーラーオプションなしで動作します。各パックの説明書通りに `RetroRewind6` フォルダへ導入してから、そのフォルダを指定してインストーラーを実行してください（キャラクターごとに検出されたスキン数はゲームログに出力されます）。大人数向け修正は WheelWizard 配布の RetroRewind6 `Code.pul` を基準に計測されており、別ビルドの `Code.pul` を渡した場合は自動的に無効化されます（ビルド時に警告が表示されます）。
 
@@ -37,7 +37,7 @@
 1. **WiiCompiled**（フルビルドキット込みで一度インストール・実行済みのもの）：`Base`、`Toolkit`、`BuildWorkspace`（クリーンな **PAL 版 `RMCP01` または日本版 NTSC-J `RMCJ01`** の `main.dol` / `StaticR.rel` を含む `Assets`、および `Dependencies`）、`GameAssets\DATA` が揃っているフォルダが必要です。実行ファイルだけのコピーではビルドできません。
 2. **.NET SDK**（バージョン 8 以降。`dotnet --list-sdks` で 1 つ以上表示されること）。
 3. **Git**。
-4. Retro Rewind を使う場合（PAL 版のみ）：`Binaries\Code.pul` を含む **Retro Rewind 6** フォルダ（`RetroRewind6`）。WiiCompiled のインストーラーで Retro Rewind をセットアップ済みであれば、そのパスが自動記録されています。
+4. Retro Rewind を使う場合：`Binaries\Code.pul` を含む **Retro Rewind 6** フォルダ（`RetroRewind6`）。日本版 NTSC-J では **6.14.3** に対応しています。WiiCompiled のインストーラーで Retro Rewind をセットアップ済みであれば、そのパスが自動記録されています。
 
 ### ビルドと導入
 
@@ -51,7 +51,7 @@ git clone --recurse-submodules https://github.com/vinichenzo279-wq/mkw100
 
 ```powershell
 ./Install-MKW100.ps1 -InstallRoot 'D:\Games\WiiCompiled'                        # ベースゲームのみ（PAL / 日本版 NTSC-J 自動判定）
-./Install-MKW100.ps1 -InstallRoot 'D:\Games\WiiCompiled' -RetroRewind auto      # 記録済みの Retro Rewind フォルダもビルド（PAL のみ）
+./Install-MKW100.ps1 -InstallRoot 'D:\Games\WiiCompiled' -RetroRewind auto      # 記録済みの Retro Rewind フォルダもビルド（PAL / 日本版 NTSC-J 対応）
 ./Install-MKW100.ps1 -InstallRoot 'D:\Games\WiiCompiled' -RetroRewind 'D:\RR\RetroRewind6'
 ```
 
@@ -80,10 +80,10 @@ git clone --recurse-submodules https://github.com/vinichenzo279-wq/mkw100
 
 ---
 
-## 追加 Mod ビルド（PAL 版 `RMCP01` のみ対応）
+## その他の追加 Mod ビルド（PAL 版 `RMCP01` のみ対応）
 
 > [!IMPORTANT]
-> 以下の追加 Mod ビルドはいずれも **PAL 版（`RMCP01`）のゲームファイル向け** です。日本版（`RMCJ01`）のゲームファイルに対して Mod オプションを指定した場合、誤動作を防ぐためビルドスクリプトがエラーで停止します。
+> 以下の追加 Mod ビルド（Retro Rewind 単体以外）はいずれも **PAL 版（`RMCP01`）のゲームファイル向け** です。日本版（`RMCJ01`）のゲームファイルに対してこれらの Mod オプションを指定した場合、誤動作を防ぐためビルドスクリプトがエラーで停止します。
 
 ### Item Fever
 
@@ -147,7 +147,7 @@ therenow9 氏による **MKWii 8P Splitscreen**（[ソース](https://github.com
 
 MKW100 の主要コードは以下にあります：
 - `runtime/src/hle`（機能ごとに 1 ファイル、各先頭に解説コメントあり。ベースゲームのアドレスは `MKW_GADDR` / `GuestRegion::Translate` により PAL / NTSC-J 間でリージョン対応済み）
-- `runtime/include/guest_abi`
+- `runtime/include/guest_abi`（`rr_versions.inc` は Retro Rewind `6.13.5` / `6.14.0` / `6.14.3` の各ビルドとリージョン別 Kamek コード SHA-1 を管理）
 - `projects/mkwii/mkw100` および `projects/mkwii-ntsc-j/recomp.yml`
 - `translator`（`player-slot-sites.txt` / `array-sites.txt` は `GuestAddressTable` を通じてプロジェクトのリージョンへ自動変換されます）
 

@@ -35,6 +35,7 @@
 // here, and a warning is logged once (mod_build.cpp).
 
 #include "abi_bridge.h"
+#include "guest_abi/guest_region.h"
 #include "guest_abi/rr_versions.h"
 #include "guest_abi/array_overflow.h"
 #include "guest_abi/player_slots.h"
@@ -63,7 +64,7 @@ constexpr uint32_t kArchiveClass = 9;              // archive_manager in array_o
 constexpr uint32_t kArchiveStride = 0x1C;          // ArchivesHolder
 constexpr uint32_t kArchiveModels = 0x8;           // kartModelsHolders[12]
 constexpr uint32_t kArchiveModels2 = 0x158;        // kartModelsHolders2[12]
-constexpr uint32_t kSkinRacedata = 0x809BD728;     // RaceConfig::spInstance
+const uint32_t kSkinRacedata = MKW_GADDR(809BD728); // RaceConfig::spInstance
 constexpr uint32_t kSkinPlayerType = 0x38;         // slot type, 1: CPU (see driver_manager.cpp)
 constexpr uint32_t kSkinCpuType = 1;
 const uint32_t kSkinAvailable = RrVersions::Map(0x81877CF8);    // u8 [24][101]: skin n of character c exists
@@ -247,7 +248,7 @@ extern "C" void RR_KartSkinPath_818026fc(CpuContext* ctx) {
         saved[c] = Memory::Read8(borrow + c);
         Memory::Write8(borrow + c, kCpuSkins && cpu ? CpuSkin(racer, c) : 0);
     }
-    const uint32_t archive = Memory::Read32(ArrayOverflow::Class(kArchiveClass).instanceGlobal);
+    const uint32_t archive = ArrayOverflow::Instance(ArrayOverflow::Class(kArchiveClass));
     ctx->gpr[7] = archive + kArchiveModels + kSkinBorrowRow * kArchiveStride;
     MKW_GUEST_NEXT(818026FC)(ctx);
     for (uint32_t c = 0; c < kSkinCharacters; ++c) Memory::Write8(borrow + c, saved[c]);
@@ -318,7 +319,7 @@ REGISTER_NATIVE_WRAPPER_AS(0x8182AD58, RR_UserVr_8182ad58, "RR_UserVr_8182ad58")
 // +0x36, licenses 0x93F0 apart, VR points at +0x9050). With the unlock on, the current license
 // holds 30000 for that call; its own VR is back right after. (In 6.13.5 the wrapper above opens
 // the button and this one only calls through.)
-constexpr uint32_t kRksysMgr = 0x809BD748;
+const uint32_t kRksysMgr = MKW_GADDR(809BD748);
 constexpr uint32_t kRksysCurrentLicense = 0x36;
 constexpr uint32_t kRksysLicenseStride = 0x93F0;
 constexpr uint32_t kRksysLicenseVr = 0x9050;
@@ -327,7 +328,7 @@ constexpr uint32_t kOutfitCVrPoints = 30000;
 extern "C" void RR_CharacterSelectActivate_8184fed8(CpuContext* ctx) {
     uint32_t vrAddress = 0;
     uint32_t savedVr = 0;
-    if (RrVersions::Current() == RrVersions::Build::V6140 && KnownRrBuild() && LocalVs::UnlocksEnabled()) {
+    if (RrVersions::Current() >= RrVersions::Build::V6140 && KnownRrBuild() && LocalVs::UnlocksEnabled()) {
         const uint32_t rksys = Memory::Read32(kRksysMgr);
         if (rksys != 0) {
             const uint32_t license = Memory::Read16(rksys + kRksysCurrentLicense);

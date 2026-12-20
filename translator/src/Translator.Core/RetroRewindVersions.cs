@@ -14,7 +14,7 @@ namespace Translator.Core;
 /// </summary>
 public sealed partial class RetroRewindVersions
 {
-    public sealed record Build(int Id, string Sha1, int Version, string Name);
+    public sealed record Build(int Id, string Sha1, int Version, string Name, IReadOnlyList<string>? AllSha1s = null);
 
     /// <summary>The marker combine_pul.py writes into an RR + Item Fever module, then RR's digest.</summary>
     public const int CombinedMarkerOffset = 0xAFF00;
@@ -39,8 +39,8 @@ public sealed partial class RetroRewindVersions
 
     public static RetroRewindVersions Load(string path)
     {
-        var builds = new List<Build>();
-        var pairs = new List<(uint First, uint Second)>();
+        var rawBuilds = new List<Build>();
+        var rows = new List<uint[]>();
         foreach (var raw in File.ReadLines(path))
         {
             var line = raw.Split("//", 2)[0].Trim();
@@ -49,33 +49,48 @@ public sealed partial class RetroRewindVersions
                 var match = BuildPattern().Match(line);
                 if (!match.Success)
                     throw new InvalidDataException($"{path} has a malformed build: {raw.Trim()}");
-                builds.Add(new Build(int.Parse(match.Groups["id"].Value, CultureInfo.InvariantCulture),
+                rawBuilds.Add(new Build(int.Parse(match.Groups["id"].Value, CultureInfo.InvariantCulture),
                     match.Groups["sha1"].Value.ToLowerInvariant(),
                     int.Parse(match.Groups["version"].Value, CultureInfo.InvariantCulture),
                     match.Groups["name"].Value));
             }
             else if (line.StartsWith("MKW_RR_ADDR(", StringComparison.Ordinal))
             {
-                var match = AddrPattern().Match(line);
+                var match = AddrRowPattern().Match(line);
                 if (!match.Success)
-                    throw new InvalidDataException($"{path} has a malformed address pair: {raw.Trim()}");
-                pairs.Add((uint.Parse(match.Groups["a"].Value, NumberStyles.HexNumber, CultureInfo.InvariantCulture),
-                    uint.Parse(match.Groups["b"].Value, NumberStyles.HexNumber, CultureInfo.InvariantCulture)));
+                    throw new InvalidDataException($"{path} has a malformed address row: {raw.Trim()}");
+                var parts = match.Groups["addrs"].Value.Split(',', StringSplitOptions.TrimEntries);
+                var addrs = new uint[parts.Length];
+                for (var i = 0; i < parts.Length; i++)
+                {
+                    var text = parts[i].StartsWith("0x", StringComparison.OrdinalIgnoreCase) ? parts[i][2..] : parts[i];
+                    if (text.Length != 8 || !uint.TryParse(text, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out addrs[i]))
+                        throw new InvalidDataException($"{path} has a malformed address in row: {raw.Trim()}");
+                }
+                rows.Add(addrs);
             }
         }
-        if (builds.Count == 0 || builds[0].Id != 1)
+        var distinctBuildIds = rawBuilds.Select(b => b.Id).Distinct().OrderBy(id => id).ToArray();
+        if (distinctBuildIds.Length == 0 || distinctBuildIds[0] != 1)
             throw new InvalidDataException($"{path} lists no first build (id 1).");
-        // Today two builds: the pairs move the first build's addresses to the second's.
-        if (builds.Count > 2)
-            throw new InvalidDataException($"{path}: RetroRewindVersions knows two builds; extend MKW_RR_ADDR for a third.");
-        var maps = new Dictionary<uint, uint>[builds.Max(b => b.Id) + 1];
-        for (var i = 0; i < maps.Length; i++) maps[i] = new Dictionary<uint, uint>();
-        if (builds.Count == 2)
+        for (var i = 0; i < distinctBuildIds.Length; i++)
         {
-            foreach (var (first, second) in pairs)
+            if (distinctBuildIds[i] != i + 1)
+                throw new InvalidDataException($"{path} has non-contiguous build ids.");
+        }
+        var sha1sById = rawBuilds.GroupBy(b => b.Id)
+            .ToDictionary(g => g.Key, g => (IReadOnlyList<string>)g.Select(b => b.Sha1).ToArray());
+        var builds = rawBuilds.Select(b => b with { AllSha1s = sha1sById[b.Id] }).ToList();
+        var maps = new Dictionary<uint, uint>[distinctBuildIds[^1] + 1];
+        for (var i = 0; i < maps.Length; i++) maps[i] = new Dictionary<uint, uint>();
+        foreach (var addrs in rows)
+        {
+            if (addrs.Length != distinctBuildIds.Length)
+                throw new InvalidDataException($"{path}: MKW_RR_ADDR has {addrs.Length} columns, expected {distinctBuildIds.Length}.");
+            for (var col = 1; col < distinctBuildIds.Length; col++)
             {
-                if (!maps[builds[1].Id].TryAdd(first, second))
-                    throw new InvalidDataException($"{path} lists 0x{first:X8} twice.");
+                if (!maps[distinctBuildIds[col]].TryAdd(addrs[0], addrs[col]))
+                    throw new InvalidDataException($"{path} lists 0x{addrs[0]:X8} twice.");
             }
         }
         return new RetroRewindVersions(builds, maps);
@@ -129,11 +144,13 @@ public sealed partial class RetroRewindVersions
     /// <summary>`build=PREFIX` on a site line: true when the line applies to <see cref="Current"/>.</summary>
     public static bool SiteApplies(string? buildTag) =>
         buildTag is null ||
-        (Current is { } build && build.Sha1.StartsWith(buildTag, StringComparison.OrdinalIgnoreCase));
+        (Current is { } build &&
+            (build.AllSha1s ?? [build.Sha1]).Any(sha1 =>
+                sha1.StartsWith(buildTag, StringComparison.OrdinalIgnoreCase)));
 
     [GeneratedRegex(@"^MKW_RR_BUILD\(\s*(?<id>\d+)\s*,\s*(?<sha1>[0-9a-fA-F]{40})\s*,\s*(?<version>\d+)\s*,\s*""(?<name>[^""]*)""\s*\)")]
     private static partial Regex BuildPattern();
 
-    [GeneratedRegex(@"^MKW_RR_ADDR\(\s*(?:0x)?(?<a>[0-9a-fA-F]{8})\s*,\s*(?:0x)?(?<b>[0-9a-fA-F]{8})\s*\)")]
-    private static partial Regex AddrPattern();
+    [GeneratedRegex(@"^MKW_RR_ADDR\(\s*(?<addrs>[^)]+)\s*\)")]
+    private static partial Regex AddrRowPattern();
 }

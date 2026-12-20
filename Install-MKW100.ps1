@@ -46,7 +46,7 @@ $Repo = $PSScriptRoot
 # Per-checkout choices (gitignored), so a double-click after git pull rebuilds the same products.
 $OptionsFile = Join-Path $Repo 'install-options.json'
 $saved = $null
-if (Test-Path -LiteralPath $OptionsFile) { $saved = Get-Content -LiteralPath $OptionsFile -Raw | ConvertFrom-Json }
+if (Test-Path -LiteralPath $OptionsFile) { $saved = Get-Content -LiteralPath $OptionsFile -Raw -Encoding UTF8 | ConvertFrom-Json }
 $interactive = $false
 
 if (!$InstallRoot -and $saved -and $saved.InstallRoot) { $InstallRoot = $saved.InstallRoot }
@@ -62,7 +62,7 @@ if (!(Test-Path -LiteralPath $dvd)) { throw "Missing game data: $dvd (is this th
 function Get-RecordedRetroRewind {
     $state = Join-Path $InstallRoot 'install-state.json'
     if (!(Test-Path -LiteralPath $state)) { return $null }
-    $json = Get-Content -LiteralPath $state -Raw | ConvertFrom-Json
+    $json = Get-Content -LiteralPath $state -Raw -Encoding UTF8 | ConvertFrom-Json
     if ($json.PSObject.Properties['RetroRewindRoot'] -and $json.RetroRewindRoot) { return [string]$json.RetroRewindRoot }
     return $null
 }

@@ -19,6 +19,7 @@
 // only (mod_build.h).
 
 #include "abi_bridge.h"
+#include "guest_abi/guest_region.h"
 #include "guest_abi/rr_versions.h"
 #include "guest_function_imports.h"
 #include "hle/mod_build.h"
@@ -29,7 +30,7 @@
 
 namespace {
 
-constexpr uint32_t kRacedata = 0x809BD728;        // RaceConfig*
+const uint32_t kRacedata = MKW_GADDR(809BD728);   // RaceConfig*
 constexpr uint32_t kRacerCount = 0x24;            // races scenario player count (u8)
 constexpr uint32_t kInlineRacers = 12;
 const uint32_t kVoiceAliases = RrVersions::Map(0x8189F3F8);    // s8[12]

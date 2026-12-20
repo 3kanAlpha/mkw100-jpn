@@ -40,6 +40,7 @@
 
 #include "hle/mod_build.h"
 #include "abi_bridge.h"
+#include "guest_abi/guest_region.h"
 #include "guest_abi/rr_versions.h"
 #include "boot_race.h"
 #include "guest_abi/array_overflow.h"
@@ -59,10 +60,10 @@
 #include <vector>
 
 namespace rr_ko_detail {
-constexpr uint32_t kRacedata = 0x809BD728;    // System::RaceConfig::spInstance
-constexpr uint32_t kRaceinfo = 0x809BD730;    // Raceinfo::sInstance
-constexpr uint32_t kController = 0x809C20D8;  // RKNet::Controller::sInstance (+0xE8 room type, 0 offline)
-constexpr uint32_t kSectionMgr = 0x809C1E38;  // SectionMgr::sInstance (+0x98 SectionParams)
+const uint32_t kRacedata = MKW_GADDR(809BD728);    // System::RaceConfig::spInstance
+const uint32_t kRaceinfo = MKW_GADDR(809BD730);    // Raceinfo::sInstance
+const uint32_t kController = MKW_GADDR(809C20D8);  // RKNet::Controller::sInstance (+0xE8 room type, 0 offline)
+const uint32_t kSectionMgr = MKW_GADDR(809C1E38);  // SectionMgr::sInstance (+0x98 SectionParams)
 constexpr uint32_t kRaceScenario = 0x20;
 constexpr uint32_t kMenuScenario = 0xC10;
 constexpr uint32_t kPlayerType = 0x10;
@@ -75,15 +76,15 @@ constexpr uint32_t kRpPosition = 0x20, kRpLap = 0x24, kRpFlags = 0x38, kRpFinish
 
 // Pulsar::System
 const uint32_t kRrSystem = RrVersions::Map(0x8189E6F8);  // System::sInstance
-// Pulsar::System fields. Retro Rewind 6.14.0 grew the class: every field from 0x80 on sits 0x5C
+// Pulsar::System fields. Retro Rewind 6.14.0+ grew the class: every field from 0x80 on sits 0x5C
 // bytes later there (KO manager 0xF0 -> 0x14C, racer count 0x108 -> 0x164; context stays at 0x60).
-const uint32_t kSysShift = RrVersions::Current() == RrVersions::Build::V6140 ? 0x5C : 0;
+const uint32_t kSysShift = RrVersions::Current() >= RrVersions::Build::V6140 ? 0x5C : 0;
 constexpr uint32_t kSysContext = 0x60;
 const uint32_t kSysKoMgr = 0xF0 + kSysShift, kSysRacers = 0x108 + kSysShift;
 constexpr uint32_t kCtxKoFinal = 1u << 6, kCtxModeKo = 1u << 9, kCtxModeLapKo = 1u << 10;
 const uint32_t kSysLapKoMgr = 0xF4 + kSysShift;
 constexpr uint32_t kLapCount = 0xB48 + 0x25;          // RacedataSettings lapCount
-constexpr uint32_t kLapCounterName = 0x808A9CC7;     // the lap counter's resource name, "la"p_number
+const uint32_t kLapCounterName = MKW_GADDR(808A9CC7); // the lap counter's resource name, "la"p_number
 
 bool KnownOffline() {
     if (!ModBuild::HasKnownRetroRewindCode()) return false;  // Retro Rewind alone or with Item Fever's items
@@ -144,7 +145,7 @@ const uint32_t kProcessElimination = RrVersions::Map(0x8180FF90);
 const uint32_t kDisplayTick = RrVersions::Map(0x8180B308);        // EliminationDisplay::Tick()
 const uint32_t kDisplayRecord = RrVersions::Map(0x8180B330);      // EliminationDisplay::RecordRoundElimination(id, round)
 const uint32_t kUsualLapCount = RrVersions::Map(0x818108B0);      // Mgr::GetUsualTrackLapCount
-constexpr uint32_t kVanish = 0x80534C78;             // RaceinfoPlayer::Vanish
+const uint32_t kVanish = MKW_GADDR(80534C78);        // RaceinfoPlayer::Vanish
 // LapKO::Mgr fields
 constexpr uint32_t kKoPerRace = 0x0, kPlan = 0x1, kTotalRounds = 0xD, kActive = 0xE, kCrossed = 0x1A;
 constexpr uint32_t kOrderCursor = 0x4A, kActiveCount = 0x4B, kPlayerCount = 0x4C, kRoundIndex = 0x4D;
@@ -432,12 +433,12 @@ namespace ko {
 const uint32_t kUpdate = RrVersions::Map(0x8180D710);            // Mgr::Update (race frame hook)
 const uint32_t kPrepareNextRace = RrVersions::Map(0x8180C794);   // Mgr::PrepareOfflineVSNextRace
 const uint32_t kAddRaceStats = RrVersions::Map(0x8180CA20);      // Mgr::AddRaceStats
-constexpr uint32_t kSetPrevFinishPos = 0x8052E658;  // RacedataPlayer::SetPrevFinishPos
-constexpr uint32_t kComputePlayerCounts = 0x8052F788;
-// KO::Mgr fields. Retro Rewind 6.14.0 put u8 localOrder[4], u8 fieldSize and bool localsArranged
+const uint32_t kSetPrevFinishPos = MKW_GADDR(8052E658);  // RacedataPlayer::SetPrevFinishPos
+const uint32_t kComputePlayerCounts = MKW_GADDR(8052F788);
+// KO::Mgr fields. Retro Rewind 6.14.0+ put u8 localOrder[4], u8 fieldSize and bool localsArranged
 // in front of status[12][2] (offline KO moves the surviving local players' pads down), so every
 // field from status on sits 6 bytes later there.
-const bool kKoLocalOrder = RrVersions::Current() == RrVersions::Build::V6140;
+const bool kKoLocalOrder = RrVersions::Current() >= RrVersions::Build::V6140;
 const uint32_t kKoShift = kKoLocalOrder ? 6 : 0;
 constexpr uint32_t kFieldSize = 0x4;  // 6.14.0: racers the last knockout left, 0 for a new series
 const uint32_t kStatus = 0x0 + kKoShift, kWouldBeOut = 0x18 + kKoShift, kOffline = 0x26 + kKoShift;
@@ -531,13 +532,13 @@ const uint32_t kStartingBalloons = RrVersions::Map(0x81808544);   // GetStarting
 const uint32_t kLossBlink = RrVersions::Map(0x81808590);          // StartBalloonLossBlink(id)
 const uint32_t kVictimProtected = RrVersions::Map(0x81808C3C);    // IsMushroomStealVictimProtected(id)
 const uint32_t kClearGolden = RrVersions::Map(0x81808F18);        // ClearActiveGoldenMushroom(id)
-constexpr uint32_t kBalloonGlobal = 0x809C4748;      // RaceBalloonManager (balloon_battle.cpp)
-constexpr uint32_t kRelease = 0x80869FD0;            // RaceBalloonManager::Remove
-constexpr uint32_t kTransfer = 0x8086A0DC;           // RaceBalloonManager::Move
-constexpr uint32_t kGetPlayerIdx = 0x80590A5C;       // Kart::Link::GetPlayerIdx
-constexpr uint32_t kTimerCtor = 0x805442C0, kTimerSetActive = 0x80544310, kCloneTimer = 0x80535CA0;
-constexpr uint32_t kEndRace = 0x805347F4;            // RaceinfoPlayer::EndRace(timer, bool, u32)
-constexpr uint32_t kEndPlayerRace = 0x80533C6C;      // Raceinfo::EndPlayerRace(id)
+const uint32_t kBalloonGlobal = MKW_GADDR(809C4748);      // RaceBalloonManager (balloon_battle.cpp)
+const uint32_t kRelease = MKW_GADDR(80869FD0);            // RaceBalloonManager::Remove
+const uint32_t kTransfer = MKW_GADDR(8086A0DC);           // RaceBalloonManager::Move
+const uint32_t kGetPlayerIdx = MKW_GADDR(80590A5C);       // Kart::Link::GetPlayerIdx
+const uint32_t kTimerCtor = MKW_GADDR(805442C0), kTimerSetActive = MKW_GADDR(80544310), kCloneTimer = MKW_GADDR(80535CA0);
+const uint32_t kEndRace = MKW_GADDR(805347F4);            // RaceinfoPlayer::EndRace(timer, bool, u32)
+const uint32_t kEndPlayerRace = MKW_GADDR(80533C6C);      // Raceinfo::EndPlayerRace(id)
 constexpr uint32_t kObjBlueShell = 5;
 constexpr uint32_t kStealLockFrames = 120;
 

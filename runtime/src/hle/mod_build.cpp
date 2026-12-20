@@ -97,9 +97,11 @@ Kind Current() {
     }
     if (kind == Kind::Unknown && CombinedFromKnownBuilds()) {
         kind = Kind::RetroRewindItemFever;
-        name = RrVersions::Current() == RrVersions::Build::V6140
-            ? "Retro Rewind + Item Fever items (combined from Retro Rewind 6.14.0 and Item Fever 1.1.2)"
-            : "Retro Rewind + Item Fever items (combined from Retro Rewind 6.13.5 and Item Fever 1.1.2)";
+        name = RrVersions::Current() == RrVersions::Build::V6143
+            ? "Retro Rewind + Item Fever items (combined from Retro Rewind 6.14.3 and Item Fever 1.1.2)"
+            : RrVersions::Current() == RrVersions::Build::V6140
+                ? "Retro Rewind + Item Fever items (combined from Retro Rewind 6.14.0 and Item Fever 1.1.2)"
+                : "Retro Rewind + Item Fever items (combined from Retro Rewind 6.13.5 and Item Fever 1.1.2)";
     }
     if (kind == Kind::Unknown) {
         RT_LOGF("mod-build", "WARNING: this Code.pul is not a build MKW100's pack fixes were measured on "

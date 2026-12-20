@@ -1737,3 +1737,19 @@
 0x8183FB00  0  index  1  0x818A20F8  0x82D81000  profile=retro-rewind build=7a4085f2  # lbzx fallback item flag (sUsedFallbackItem)
 0x8183FB30  0  index  1  0x818A20F8  0x82D81000  profile=retro-rewind build=7a4085f2  # stbx fallback item flag (sUsedFallbackItem)
 0x81840398  0  index  1  0x818A20F8  0x82D81000  profile=retro-rewind build=7a4085f2  # lbzx fallback item flag (sUsedFallbackItem)
+
+# Retro Rewind 6.14.3 (Kamek code SHA-1 bc19e619... PAL / 75828b78... NTSC-J): module layout is
+# identical across PAL and NTSC-J; `build=bc19e619` matches build id 3 in guest_abi/rr_versions.inc.
+0x8183D95C  10  scale  56  0x0  profile=retro-rewind build=bc19e619  # rr_racer_state 0x0 (6.13.5 0x81837BC8)
+0x8183DB7C  10  scale  56  0x0  profile=retro-rewind build=bc19e619  # rr_racer_state 0x0 (6.13.5 0x81837DE8)
+0x8183E0E4  10  scale  56  0x0  profile=retro-rewind build=bc19e619  # rr_racer_state 0x0 (6.13.5 0x81838350)
+0x8183E178  10  scale  56  0x0  profile=retro-rewind build=bc19e619  # rr_racer_state 0x0 (6.13.5 0x818383E4)
+0x8180BA84  0  index  2  0x818831A0  0x82D80000  profile=retro-rewind build=bc19e619  # lhzx last eject frame (6.13.5 0x8180AD60)
+0x8180BA94  0  index  2  0x818831A0  0x82D80000  profile=retro-rewind build=bc19e619  # sthx last eject frame (6.13.5 0x8180AD70)
+0x8183FD80  0  index  1  0x818A62FC  0x82D81000  profile=retro-rewind build=bc19e619  # stbx fallback item flag (sUsedFallbackItem)
+0x8183FD98  0  index  1  0x818A62FC  0x82D81000  profile=retro-rewind build=bc19e619  # stbx fallback item flag (sUsedFallbackItem)
+0x8183FDA0  0  index  1  0x818A62FC  0x82D81000  profile=retro-rewind build=bc19e619  # lbzx fallback item flag (sUsedFallbackItem)
+0x8183FE44  0  index  1  0x818A62FC  0x82D81000  profile=retro-rewind build=bc19e619  # stbx fallback item flag (sUsedFallbackItem)
+0x8183FE68  0  index  1  0x818A62FC  0x82D81000  profile=retro-rewind build=bc19e619  # lbzx fallback item flag (sUsedFallbackItem)
+0x8183FE98  0  index  1  0x818A62FC  0x82D81000  profile=retro-rewind build=bc19e619  # stbx fallback item flag (sUsedFallbackItem)
+0x81840700  0  index  1  0x818A62FC  0x82D81000  profile=retro-rewind build=bc19e619  # lbzx fallback item flag (sUsedFallbackItem)

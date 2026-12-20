@@ -190,8 +190,8 @@ try {
     } else {
         throw ('Clean PAL RMCP01 / NTSC-J RMCJ01 DOL/REL checksum mismatch (dol=' + $dolHash + ', rel=' + $relHash + '); refusing translation.')
     }
-    if ($Region -ne 'P' -and $ModPack) {
-        throw ('Mod builds are currently supported for PAL RMCP01 only; detected ' + $GameLabel + '. Build the base game without mod flags.')
+    if ($Region -ne 'P' -and $ModPack -and (-not ($Region -eq 'J' -and $RetroRewind -and -not $ItemFeverItems))) {
+        throw ('This mod build is currently supported for PAL RMCP01 only; detected ' + $GameLabel + '. For NTSC-J RMCJ01, build the base game or use -RetroRewind.')
     }
     if ($useSubmodule) {
         Record 'Aurora: the repo''s aurora-main submodule'
@@ -263,10 +263,11 @@ try {
         $pulSha = (Get-FileHash -LiteralPath $retroPul -Algorithm SHA256).Hash.ToLowerInvariant()
         Record ($ModName + ' Code.pul staged, SHA256 ' + $pulSha)
         # The 12-racer fixes for a pack are measured on one Code.pul; another build still runs, without them.
-        # Retro Rewind: 6.13.5 and 6.14.0 (runtime guest_abi/rr_versions.inc); the exe is made for the one staged.
+        # Retro Rewind: 6.13.5, 6.14.0 and 6.14.3 (runtime guest_abi/rr_versions.inc); the exe is made for the one staged.
         $knownPul = @{ 'retro-rewind' = @(
             'd68778e9e126ebd80d45fd4ad57882e269a4b99d121b066910ef04e0a9a4360d',   # 6.13.5
-            '880e5286fc84338c56a72629857ee8b0ae417cb3c610422087dee88bb6818ebf') } # 6.14.0
+            '880e5286fc84338c56a72629857ee8b0ae417cb3c610422087dee88bb6818ebf',   # 6.14.0
+            '3a0549ddd042f7004c188d6a1c9919f2ed02a89832bf146d13910f544a0924ba') } # 6.14.3
         if ($knownPul.ContainsKey($ModProfile) -and $knownPul[$ModProfile] -notcontains $pulSha) {
             Write-Warning ($ModName + ' Code.pul is not a build MKW100 was measured on (' +
                 (($knownPul[$ModProfile] | ForEach-Object { $_.Substring(0, 8) }) -join '..., ') +
