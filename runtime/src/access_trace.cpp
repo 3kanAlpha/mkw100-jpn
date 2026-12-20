@@ -1,6 +1,7 @@
 #include "guest_abi/access_trace.h"
 
 #include "guest_abi/flat_memory.h"
+#include "guest_abi/guest_region.h"
 
 #include <array>
 #include <cstdio>
@@ -90,7 +91,7 @@ void RefreshObjects() {
         return (uint32_t(p[0]) << 24) | (uint32_t(p[1]) << 16) | (uint32_t(p[2]) << 8) | uint32_t(p[3]);
     };
     for (size_t i = 0; i < std::size(kWatchedObjects); ++i) {
-        uint32_t instance = read32(kWatchedObjects[i].global);
+        uint32_t instance = read32(GuestRegion::Translate(kWatchedObjects[i].global));
         if (instance != 0 && kWatchedObjects[i].member >= 0) {
             instance = read32(instance + kWatchedObjects[i].member);
         }

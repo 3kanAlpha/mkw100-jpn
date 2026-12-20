@@ -42,7 +42,6 @@
 
 namespace {
 
-constexpr uint32_t kKumoItemManager = 0x809C3618;   // Item::Manager::sInstance
 constexpr uint32_t kKumoCloudList = 0x244;          // ObjKumo*[] in the cloud holder (+0x240)
 constexpr uint32_t kKumoCloudCount = 0x254;
 constexpr uint32_t kKumoOwnerLink = 0x1A0;          // Kart::Link*: racer id byte at +0x18
@@ -51,7 +50,6 @@ constexpr uint32_t kKumoPasses = 0x1A8;             // 255: passing off
 constexpr uint32_t kKumoTarget = 0x1C4;             // online: kart the cloud is flying to
 constexpr uint32_t kKumoCooldown = 0x1D4;
 constexpr uint32_t kKumoTimer = 0x1D8;              // strikes at 600
-constexpr uint32_t kKumoRacedata = 0x809BD728;
 constexpr uint32_t kKumoTeamOffset = 0xCC;          // RacedataPlayer team: 0 red, 1 blue, 2 none
 
 uint32_t g_kumoFrame = 0;
@@ -81,7 +79,7 @@ uint32_t KumoOwner(uint32_t cloud) {
 }
 
 uint32_t KumoTeam(uint32_t racer) {
-    const uint32_t racedata = Memory::Read32(kKumoRacedata);
+    const uint32_t racedata = Memory::Read32(MKW_GADDR(809BD728));
     if (!racedata) return 0xFF;
     return Memory::Read32(PlayerSlots::PlayerAddress(racedata, racedata + PlayerSlots::kScenarioOffsets[0], racer) +
                           kKumoTeamOffset);
@@ -139,7 +137,7 @@ void RaceFrame(CpuContext* ctx, uint32_t raceinfo) {
     g_kumoFrame = Memory::Read32(raceinfo + 0x20);
     const std::vector<uint32_t>& chain = KumoChain();
     if (chain.empty() || Memory::Read32(raceinfo + 0x28) != 2) return;  // racing
-    const uint32_t manager = Memory::Read32(kKumoItemManager);
+    const uint32_t manager = Memory::Read32(MKW_GADDR(809C3618));
     if (!manager) return;
     const uint32_t racers = Memory::Read8(manager + 0x10);
     static size_t step = 0;
@@ -165,13 +163,13 @@ void RaceFrame(CpuContext* ctx, uint32_t raceinfo) {
             // As the roulette does at 0x80798014, once its holder has room for another cloud.
             const CpuContext saved = *ctx;
             ctx->gpr[3] = 14;
-            InvokeIndirectCpu(0x80799BE8, ctx);  // Item::Manager::IsThereCapacityForItem
+            InvokeIndirectCpu(MKW_GADDR(80799BE8), ctx);  // Item::Manager::IsThereCapacityForItem
             const bool room = (ctx->gpr[3] & 0xFF) != 0;
             *ctx = saved;
             if (room) {
                 ctx->gpr[3] = manager;
                 ctx->gpr[4] = chain[0];
-                InvokeIndirectCpu(0x8079A298, ctx);
+                InvokeIndirectCpu(MKW_GADDR(8079A298), ctx);
                 *ctx = saved;
             }
             given = g_kumoFrame;
@@ -195,7 +193,7 @@ void RaceFrame(CpuContext* ctx, uint32_t raceinfo) {
     ctx->gpr[3] = manager;
     ctx->gpr[4] = from;
     ctx->gpr[5] = to;
-    InvokeIndirectCpu(0x8079A578, ctx);
+    InvokeIndirectCpu(MKW_GADDR(8079A578), ctx);
     *ctx = saved;
     const bool passed = KumoOwner(cloud) == to;
     RT_LOGF("kumo", "test: f%u bump racer %u -> racer %u: %s (%s)\n", g_kumoFrame, from, to, passed ? "PASS OK" : "NOT PASSED",

@@ -30,21 +30,18 @@
 
 namespace {
 
-constexpr uint32_t kEffectRacedataGlobal = 0x809BD728;  // RaceConfig::spInstance
 constexpr uint32_t kEffectRaceCount = 0x24;             // u8, race scenario (+0x20) player count
 constexpr uint32_t kKartGroupBase = 2;                  // group = player index + 2
 constexpr uint32_t kGameGroups = 16;
 constexpr uint32_t kMaxGroups = ArrayOverflow::kMaxPlayers + kKartGroupBase;
 
 // EGG::EffectManager
-constexpr uint32_t kEggEffectManager = 0x80386E30;
 constexpr uint32_t kNw4rGroups = 0x0;                   // u32
 constexpr uint32_t kGroupCount = 0x4;                   // u32
 constexpr uint32_t kGroupSlots = 0x28;                  // EffectCreator**
 constexpr uint32_t kNw4rPerGroup = 4;
 
 // nw4r::ef::EffectSystem (the instance 0x80027130 returns)
-constexpr uint32_t kEffectSystem = 0x802AB4F8;
 constexpr uint32_t kActivityCount = 0xC014;             // u32 maxGroupID
 constexpr uint32_t kActivityLists = 0xC018;             // {ut::List; ut::List; u16}[maxGroupID]
 constexpr uint32_t kActivitySize = 0x1C;
@@ -57,8 +54,6 @@ static_assert(kMaxGroups * 4 <= kActivityTable - kSlotTable);
 static_assert(kActivityTable + kMaxGroups * kNw4rPerGroup * kActivitySize <= ArrayOverflow::kMenuText);
 
 constexpr uint32_t kGroupSize = 0x18;
-constexpr uint32_t kNew = 0x80229DCC;                   // operator new(size), the current heap
-constexpr uint32_t kGroupCtor = 0x80224348;             // EffectCreator(this, id), registers the slot
 
 void GrowSlots(uint32_t manager, uint32_t groups) {
     const uint32_t current = Memory::Read32(manager + kGroupCount);
@@ -75,11 +70,12 @@ void GrowSlots(uint32_t manager, uint32_t groups) {
 }
 
 void GrowActivityLists(uint32_t count) {
-    const uint32_t current = Memory::Read32(kEffectSystem + kActivityCount);
+    const uint32_t effectSystem = MKW_GADDR(802AB4F8);
+    const uint32_t current = Memory::Read32(effectSystem + kActivityCount);
     if (count <= current) {
         return;
     }
-    const uint32_t lists = Memory::Read32(kEffectSystem + kActivityLists);
+    const uint32_t lists = Memory::Read32(effectSystem + kActivityLists);
     for (uint32_t i = 0; i < count * kActivitySize; i += 4) {
         Memory::Write32(kActivityTable + i, i < current * kActivitySize ? Memory::Read32(lists + i) : 0);
     }
@@ -88,16 +84,16 @@ void GrowActivityLists(uint32_t count) {
         Memory::Write16(entry + 0xA, kActivityListOffset);
         Memory::Write16(entry + 0xC + 0xA, kActivityListOffset);
     }
-    Memory::Write32(kEffectSystem + kActivityLists, kActivityTable);
-    Memory::Write32(kEffectSystem + kActivityCount, count);
+    Memory::Write32(effectSystem + kActivityLists, kActivityTable);
+    Memory::Write32(effectSystem + kActivityCount, count);
 }
 
 } // namespace
 
 // Effect::EffectManager's init: constructs groups 0..15.
 extern "C" void EffectManager_Init_8067b580(CpuContext* ctx) {
-    const uint32_t racedata = Memory::Read32(kEffectRacedataGlobal);
-    const uint32_t manager = Memory::Read32(kEggEffectManager);
+    const uint32_t racedata = Memory::Read32(MKW_GADDR(809BD728));
+    const uint32_t manager = Memory::Read32(MKW_GADDR(80386E30));
     const uint32_t groups = racedata == 0 ? 0 : Memory::Read8(racedata + kEffectRaceCount) + kKartGroupBase;
     if (manager == 0 || groups <= kGameGroups) {
         MKW_GUEST_NEXT(8067B580)(ctx);
@@ -113,13 +109,13 @@ extern "C" void EffectManager_Init_8067b580(CpuContext* ctx) {
     const CpuContext saved = *ctx;
     for (uint32_t id = kGameGroups; id < groups; ++id) {
         ctx->gpr[3] = kGroupSize;
-        InvokeIndirectCpu(kNew, ctx);
+        InvokeIndirectCpu(MKW_GADDR(80229DCC), ctx);
         const uint32_t group = ctx->gpr[3];
         if (group == 0) {
             throw std::runtime_error("mkw100 effect groups: out of memory for an effect group");
         }
         ctx->gpr[4] = id;
-        InvokeIndirectCpu(kGroupCtor, ctx);
+        InvokeIndirectCpu(MKW_GADDR(80224348), ctx);
     }
     *ctx = saved;
 }

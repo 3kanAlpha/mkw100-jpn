@@ -37,7 +37,7 @@ extern "C" uint32_t MKW100_PlayerSlotOffset(uint32_t index) {
     if (index < kInlineSlots || index >= kMaxPlayers) {
         return index * kStride;
     }
-    const uint32_t racedata = Memory::Read32(kRacedataGlobal);
+    const uint32_t racedata = Memory::Read32(MKW_GADDR(809BD728));
     if (racedata == 0) {
         return index * kStride;
     }
@@ -46,7 +46,7 @@ extern "C" uint32_t MKW100_PlayerSlotOffset(uint32_t index) {
 }
 
 extern "C" uint32_t MKW100_PlayerSlotAddress(uint32_t slot, uint32_t displacement) {
-    const uint32_t racedata = Memory::Read32(kRacedataGlobal);
+    const uint32_t racedata = Memory::Read32(MKW_GADDR(809BD728));
     // Player i and the base the game added its product to (Racedata or a scenario, as an offset
     // from Racedata). Inline: slot = Racedata + base + i * 0xF0, and the four bases differ mod
     // 0xF0 (0, 0x20, 0xC10 = 0xD0, 0x1800 = 0x90). Overflow: slot = window(i) + base.
@@ -95,7 +95,7 @@ enum : uint32_t { kTypeRealLocal = 0, kTypeNone = 5 };
 constexpr uint32_t kGameModeAwards = 11;
 
 uint32_t ScenarioRacedata(uint32_t scenario) {
-    const uint32_t racedata = Memory::Read32(kRacedataGlobal);
+    const uint32_t racedata = Memory::Read32(MKW_GADDR(809BD728));
     for (const uint32_t offset : kScenarioOffsets) {
         if (racedata + offset == scenario) {
             return racedata;
@@ -122,9 +122,9 @@ struct SavedArgs {
 // creates the instance. (Hooked here rather than on the RaceConfig ctor at 0x8053015C, which a
 // wrapper never saw called.)
 extern "C" void RaceConfig_CreateInstance_8052fe58(CpuContext* ctx) {
-    const uint32_t before = Memory::Read32(kRacedataGlobal);
+    const uint32_t before = Memory::Read32(MKW_GADDR(809BD728));
     MKW_GUEST_NEXT(8052FE58)(ctx);
-    const uint32_t racedata = Memory::Read32(kRacedataGlobal);
+    const uint32_t racedata = Memory::Read32(MKW_GADDR(809BD728));
     if (before != 0 || racedata == 0) {
         return;
     }

@@ -3,6 +3,7 @@
 // Layout and rationale: runtime/include/guest_abi/array_overflow.h.
 
 #include "guest_abi/array_overflow.h"
+#include "guest_abi/guest_region.h"
 #include "guest_abi/rr_versions.h"
 
 #include "abi_bridge.h"
@@ -32,7 +33,13 @@ uint32_t Instance(const ArrayClass& c) {
         // A static object in Retro Rewind's module (rr_racer_state) moves with the build.
         return RrVersions::Map(c.instanceGlobal);
     }
-    const uint32_t singleton = Memory::Read32(c.instanceGlobal);
+    static uint32_t resolvedGlobals[kMaxClasses] = {};
+    uint32_t global = resolvedGlobals[c.id - 1];
+    if (global == 0) {
+        global = GuestRegion::Translate(c.instanceGlobal);
+        resolvedGlobals[c.id - 1] = global;
+    }
+    const uint32_t singleton = Memory::Read32(global);
     if (c.member < 0 || singleton == 0) {
         return singleton;
     }
@@ -48,13 +55,14 @@ void InitWindows(const ArrayClass& c, CpuContext* ctx) {
     if (c.elementCtor == 0) {
         return;
     }
+    const uint32_t ctor = GuestRegion::Translate(c.elementCtor);
     for (const uint32_t array : c.ctorArrays) {
         if (array == kNoArray) {
             continue;
         }
         for (uint32_t index = kInlineSlots; index < kMaxPlayers; ++index) {
             ctx->gpr[3] = Window(c, index) + array;
-            InvokeIndirectCpu(c.elementCtor, ctx);
+            InvokeIndirectCpu(ctor, ctx);
         }
     }
 }
@@ -84,9 +92,10 @@ namespace {
 
 // Wraps a createInstance: when it creates the singleton, set up every class rooted at its global.
 void CreateInstanceHook(CpuContext* ctx, uint32_t global, void (*next)(CpuContext*)) {
-    const uint32_t before = Memory::Read32(global);
+    const uint32_t addr = GuestRegion::Translate(global);
+    const uint32_t before = Memory::Read32(addr);
     next(ctx);
-    if (before != 0 || Memory::Read32(global) == 0) {
+    if (before != 0 || Memory::Read32(addr) == 0) {
         return;
     }
     CpuContext saved = *ctx;
@@ -103,7 +112,7 @@ void CreateInstanceHook(CpuContext* ctx, uint32_t global, void (*next)(CpuContex
 // for the helpers to recognize, and set up the windows before the constructor writes them.
 void ConstructorHook(CpuContext* ctx, uint32_t classId, void (*next)(CpuContext*)) {
     const ArrayClass& c = Class(classId);
-    Memory::Write32(c.instanceGlobal, ctx->gpr[3]);
+    Memory::Write32(GuestRegion::Translate(c.instanceGlobal), ctx->gpr[3]);
     CpuContext saved = *ctx;
     InitWindows(c, ctx);
     *ctx = saved;

@@ -23,7 +23,6 @@
 
 namespace {
 
-constexpr uint32_t kItemPlayerCount = 0x809C38B8;  // u8, Item::Manager's player count source
 constexpr uint8_t kPowHitSlots = 12;
 std::array<uint8_t, PlayerSlots::kMaxPlayers> expandedHits{};
 bool ExpandedSoloVs() {
@@ -33,14 +32,15 @@ bool ExpandedSoloVs() {
 }
 
 void WithClampedCount(CpuContext* ctx, void (*next)(CpuContext*)) {
-    const uint8_t count = Memory::Read8(kItemPlayerCount);
+    const uint32_t countAddr = MKW_GADDR(809C38B8);
+    const uint8_t count = Memory::Read8(countAddr);
     if (count <= kPowHitSlots) {
         next(ctx);
         return;
     }
-    Memory::Write8(kItemPlayerCount, kPowHitSlots);
+    Memory::Write8(countAddr, kPowHitSlots);
     next(ctx);
-    Memory::Write8(kItemPlayerCount, count);
+    Memory::Write8(countAddr, count);
 }
 
 } // namespace
@@ -50,7 +50,7 @@ extern "C" void PowMgr_DeployPow_807b1db4(CpuContext* ctx) {
     const bool expand=ExpandedSoloVs() && static_cast<int32_t>(Memory::Read32(self))<=0;
     WithClampedCount(ctx, MKW_GUEST_NEXT(807B1DB4));
     if (expand) {
-        const uint32_t count=Memory::Read8(kItemPlayerCount);
+        const uint32_t count=Memory::Read8(MKW_GADDR(809C38B8));
         const uint32_t info=Memory::Read32(MKW_GADDR(809BD730));
         const uint32_t players=Memory::Read32(info+0xC);
         const uint32_t rank=Memory::Read8(Memory::Read32(players+4*owner)+0x20);
@@ -79,7 +79,7 @@ extern "C" void PowMgr_CreateShockwave_807b20bc(CpuContext* ctx) {
         constexpr uint32_t reserve=((32+9+PlayerSlots::kMaxPlayers+15)/16)*16;
         const uint32_t view=sp-reserve+32;
         Memory::Write8(view+8,Memory::Read8(self+8));
-        for (uint32_t i=0;i<Memory::Read8(kItemPlayerCount);++i) Memory::Write8(view+9+i,expandedHits[i]);
+        for (uint32_t i=0;i<Memory::Read8(MKW_GADDR(809C38B8));++i) Memory::Write8(view+9+i,expandedHits[i]);
         ctx->gpr[1]=sp-reserve; ctx->gpr[3]=view;
         try { MKW_GUEST_NEXT(807B20BC)(ctx); }
         catch (...) { ctx->gpr[1]=sp; throw; }

@@ -45,7 +45,6 @@
 namespace {
 
 constexpr uint32_t kDriverClass = 8;
-constexpr uint32_t kDriverRacedataGlobal = 0x809BD728;  // RaceConfig::spInstance
 constexpr uint32_t kDriverRaceCount = 0x24;             // u8, race scenario player count
 
 // DriverMgr fields
@@ -67,8 +66,6 @@ constexpr uint32_t kSavedEnd = kDriverMgrSize;   // saved with top5: the object'
 constexpr uint32_t kPositionsTail = 0x161 + ArrayOverflow::kMaxPlayers > kDriverMgrSize
                                         ? ((0x161 + ArrayOverflow::kMaxPlayers - kDriverMgrSize + 3) & ~3u)
                                         : 0;
-constexpr uint32_t kDriverNew = 0x80229DCC;      // operator new(size), the current heap
-constexpr uint32_t kDriverCtor = 0x8078CA5C;
 constexpr uint32_t kTimerSize = 0xC;
 constexpr uint32_t kTop5HasRecord = 0x1A8;       // bool[5], the ctor fills the timer when set
 
@@ -77,32 +74,23 @@ constexpr uint32_t kModelState = 0x2BC;     // 2: following a targeting position
 constexpr uint32_t kModelFlag = 0x2B4;      // u8, resets the frame counter
 constexpr uint32_t kModelTarget = 0x2A8;    // Vec3
 
-constexpr uint32_t kReleaseModel = 0x807D2784;  // what ~DriverMgr calls on each model
-
 // CalcFinishType (0x8078CFA4..0x8078D19C), replicated for races of more than 12 players
 constexpr uint32_t kFinishFirst = 0;
 constexpr uint32_t kFinishGood = 1;
 constexpr uint32_t kFinishBad = 2;
-constexpr uint32_t kFinishThresholds = 0x808D1820;  // s32[12], indexed by player count - 1
-constexpr uint32_t kFinishCpuDefault = 0x808D1818;  // the type a non-CPU gets in those modes
-constexpr uint32_t kFinishKartManager = 0x809C18F8;  // Kart::Manager*, u8 player count at +0x24
+constexpr uint32_t kFinishThresholdsPal = 0x808D1820;  // s32[12], indexed by player count - 1
+constexpr uint32_t kFinishCpuDefaultPal = 0x808D1818;  // the type a non-CPU gets in those modes
 constexpr uint32_t kFinishKartCount = 0x24;
-constexpr uint32_t kFinishRaceinfo = 0x809BD730;     // Raceinfo*, RaceinfoPlayer*[] at +0xC
 constexpr uint32_t kFinishRaceinfoPlayers = 0xC;
 constexpr uint32_t kFinishRaceinfoPosition = 0x20;  // u8 race position of a RaceinfoPlayer
-constexpr uint32_t kFinishOnline = 0x809C38B9;      // bool, online race
 constexpr uint32_t kRacePositions = 0x161;          // u8 racePositions[12], online only
 constexpr uint32_t kFinishMode = 0xB70;             // RaceConfig race scenario game mode
 constexpr uint32_t kFinishFlags = 0xB90;            // bit 0x4: every mode takes the CPU path
 constexpr uint32_t kFinishPlayerType = 0x38;        // RaceConfig player slot type (1: CPU)
 constexpr uint32_t kFinishCpuType = 1;
-constexpr uint32_t kKartPlayer = 0x80590100;        // Kart::Manager::GetKartPlayer(manager, i)
-constexpr uint32_t kKartIsGhost = 0x80590678;       // Kart link IsGhost: nonzero gives FIRST
-constexpr uint32_t kFinishOtherModes = 0x8078D4CC;  // the game's own rule for the other modes
-constexpr uint32_t kOnlineCheck = 0x80536230;       // (Raceinfo, 4): 0 lets racePositions count
 
 uint32_t DriverRaceCount() {
-    const uint32_t racedata = Memory::Read32(kDriverRacedataGlobal);
+    const uint32_t racedata = Memory::Read32(MKW_GADDR(809BD728));
     return racedata == 0 ? 0 : Memory::Read8(racedata + kDriverRaceCount);
 }
 
@@ -156,19 +144,20 @@ REGISTER_NATIVE_WRAPPER_AS(0x807BD1D0, DriverMgr_SetParams_807bd1d0, "DriverMgr_
 
 extern "C" void DriverMgr_CreateInstance_8078c9e8(CpuContext* ctx) {
     const ArrayOverflow::ArrayClass& c = ArrayOverflow::Class(kDriverClass);
-    const uint32_t before = Memory::Read32(c.instanceGlobal);
+    const uint32_t instanceGlobal = GuestRegion::Translate(c.instanceGlobal);
+    const uint32_t before = Memory::Read32(instanceGlobal);
     if (before == 0 && kRacePositionsBegin + DriverRaceCount() > kDriverMgrSize) {
         // The game's CreateInstance with a longer allocation: new, __ct, store.
         ctx->gpr[3] = kDriverMgrSize + kPositionsTail;
-        InvokeIndirectCpu(kDriverNew, ctx);
+        InvokeIndirectCpu(MKW_GADDR(80229DCC), ctx);
         if (ctx->gpr[3] != 0) {
-            InvokeIndirectCpu(kDriverCtor, ctx);
+            InvokeIndirectCpu(MKW_GADDR(8078CA5C), ctx);
         }
-        Memory::Write32(c.instanceGlobal, ctx->gpr[3]);
+        Memory::Write32(instanceGlobal, ctx->gpr[3]);
     } else {
         MKW_GUEST_NEXT(8078C9E8)(ctx);
     }
-    if (before != 0 || Memory::Read32(c.instanceGlobal) == 0) {
+    if (before != 0 || Memory::Read32(instanceGlobal) == 0) {
         return;
     }
     const CpuContext saved = *ctx;
@@ -240,21 +229,21 @@ uint32_t DriverCallGuest(CpuContext* ctx, uint32_t function, uint32_t r3, uint32
 // Modes 2 and 5, or flag 0x4: FIRST for the kart the game singles out, else the slot stays
 // unfinished for a CPU and gets the game's constant for anyone else.
 uint32_t DriverFinishTypeOfKart(CpuContext* ctx, uint32_t racedata, uint32_t player) {
-    const uint32_t kart = DriverCallGuest(ctx, kKartPlayer, Memory::Read32(kFinishKartManager), player);
-    if (DriverCallGuest(ctx, kKartIsGhost, kart, 0) != 0) {
+    const uint32_t kart = DriverCallGuest(ctx, MKW_GADDR(80590100), Memory::Read32(MKW_GADDR(809C18F8)), player);
+    if (DriverCallGuest(ctx, MKW_GADDR(80590678), kart, 0) != 0) {
         return kFinishFirst;
     }
     const uint32_t type = Memory::Read32(racedata + MKW100_PlayerSlotOffset(player) + kFinishPlayerType);
-    return type == kFinishCpuType ? kNotFinished : Memory::Read32(kFinishCpuDefault);
+    return type == kFinishCpuType ? kNotFinished : Memory::Read32(GuestRegion::Translate(kFinishCpuDefaultPal));
 }
 
 uint32_t DriverFinishTypeByPosition(CpuContext* ctx, uint32_t self, uint32_t player, uint32_t count) {
-    const uint32_t raceinfo = Memory::Read32(kFinishRaceinfo);
+    const uint32_t raceinfo = Memory::Read32(MKW_GADDR(809BD730));
     const uint32_t entry = Memory::Read32(Memory::Read32(raceinfo + kFinishRaceinfoPlayers) + player * 4);
     uint32_t position = Memory::Read8(entry + kFinishRaceinfoPosition);
     // Online the game takes the larger of it and racePositions[player], which Update keeps for
     // players 0..11 only (see the header).
-    if (Memory::Read8(kFinishOnline) != 0 && DriverCallGuest(ctx, kOnlineCheck, raceinfo, 4) == 0 &&
+    if (Memory::Read8(MKW_GADDR(809C38B9)) != 0 && DriverCallGuest(ctx, MKW_GADDR(80536230), raceinfo, 4) == 0 &&
         player < ArrayOverflow::kInlineSlots) {
         const uint32_t online = Memory::Read8(self + kRacePositions + player);
         position = online > position ? online : position;
@@ -263,7 +252,8 @@ uint32_t DriverFinishTypeByPosition(CpuContext* ctx, uint32_t self, uint32_t pla
         return kFinishFirst;
     }
     // ceil(table[11] * count / 12): the 12-player share of GOOD finishers (24: 10th).
-    const int32_t last = static_cast<int32_t>(Memory::Read32(kFinishThresholds + (ArrayOverflow::kInlineSlots - 1) * 4));
+    const int32_t last = static_cast<int32_t>(
+        Memory::Read32(GuestRegion::Translate(kFinishThresholdsPal) + (ArrayOverflow::kInlineSlots - 1) * 4));
     const int32_t threshold = (last * static_cast<int32_t>(count) + ArrayOverflow::kInlineSlots - 1) /
                               static_cast<int32_t>(ArrayOverflow::kInlineSlots);
     return static_cast<int32_t>(position) > threshold ? kFinishBad : kFinishGood;
@@ -275,8 +265,8 @@ extern "C" void DriverMgr_CalcFinishType_8078cfa4(CpuContext* ctx) {
     const uint32_t player = ctx->gpr[3] & 0xFF;
     const ArrayOverflow::ArrayClass& c = ArrayOverflow::Class(kDriverClass);
     const uint32_t self = ArrayOverflow::Instance(c);
-    const uint32_t kartManager = Memory::Read32(kFinishKartManager);
-    const uint32_t racedata = Memory::Read32(kDriverRacedataGlobal);
+    const uint32_t kartManager = Memory::Read32(MKW_GADDR(809C18F8));
+    const uint32_t racedata = Memory::Read32(MKW_GADDR(809BD728));
     const uint32_t count = kartManager == 0 ? 0 : Memory::Read8(kartManager + kFinishKartCount);
     if (count <= ArrayOverflow::kInlineSlots || self == 0 || racedata == 0 || player >= count ||
         player >= ArrayOverflow::kMaxPlayers) {
@@ -296,7 +286,7 @@ extern "C" void DriverMgr_CalcFinishType_8078cfa4(CpuContext* ctx) {
         } else if (mode == 4) {
             type = kFinishFirst;
         } else {
-            type = DriverCallGuest(ctx, kFinishOtherModes, saved.gpr[3], saved.gpr[4]);
+            type = DriverCallGuest(ctx, MKW_GADDR(8078D4CC), saved.gpr[3], saved.gpr[4]);
         }
         *ctx = saved;
         Memory::Write32(slot, type);
@@ -317,7 +307,7 @@ extern "C" void DriverMgr_Dtor_8078ce24(CpuContext* ctx) {
             const uint32_t model = Memory::Read32(slot);
             if (model != 0) {
                 ctx->gpr[3] = model;
-                InvokeIndirectCpu(kReleaseModel, ctx);
+                InvokeIndirectCpu(MKW_GADDR(807D2784), ctx);
                 Memory::Write32(slot, 0);
             }
         }

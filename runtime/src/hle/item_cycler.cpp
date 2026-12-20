@@ -28,8 +28,6 @@
 
 namespace {
 
-constexpr uint32_t kGetControllerHolder = 0x805903F4;  // Kart::Link::GetControllerHolder(this)
-constexpr uint32_t kSetItem = 0x807BC940;              // Item::PlayerInventory::SetItem(inv, item, 0)
 constexpr uint32_t kCycleIndex = 0xB3;                 // u8 padding in Item::Player
 constexpr uint32_t kRoulette = 0x58;                   // nonzero while the slot spins
 constexpr uint32_t kUseFlags = 0xC;                    // u16
@@ -38,7 +36,6 @@ constexpr uint32_t kSlotItem = 0x8C;                   // the item in the slot (
 constexpr uint32_t kControllerType = 0xC8;             // ControllerHolder, 0 = Wii Wheel
 constexpr uint32_t kButtons = 0x2C;                    // inputStates[0] actions << 16 | raw
 constexpr uint32_t kPreviousButtons = 0x44;            // inputStates[1]
-constexpr uint32_t kNetController = 0x809C20D8;        // RKNet::Controller*: roomType at +0xE8
 
 // Item ids in cycle order; index 0 (0x14) is the empty slot.
 constexpr std::array<uint8_t, 41> kCycleIds{{0x14, 0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08,
@@ -54,7 +51,7 @@ uint32_t CycleSize() {
 }
 
 bool Offline() {
-    const uint32_t net = Memory::Read32(kNetController);
+    const uint32_t net = Memory::Read32(MKW_GADDR(809C20D8));
     return net == 0 || Memory::Read32(net + 0xE8) == 0;
 }
 
@@ -63,7 +60,7 @@ void SetSlot(CpuContext* ctx, const CpuContext& saved, uint32_t player, uint32_t
     ctx->gpr[3] = player + kInventory;
     ctx->gpr[4] = item;
     ctx->gpr[5] = 0;
-    InvokeIndirectCpu(kSetItem, ctx);
+    InvokeIndirectCpu(MKW_GADDR(807BC940), ctx);
 }
 
 } // namespace
@@ -82,7 +79,7 @@ extern "C" void ItemCycler_PlayerUpdate_80797928(CpuContext* ctx) {
 
     const CpuContext saved = *ctx;
     ctx->gpr[3] = player;
-    InvokeIndirectCpu(kGetControllerHolder, ctx);
+    InvokeIndirectCpu(MKW_GADDR(805903F4), ctx);
     const uint32_t holder = ctx->gpr[3];
     *ctx = saved;
     if (holder < 0x80000000u) return;

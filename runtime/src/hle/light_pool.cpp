@@ -22,7 +22,6 @@
 
 namespace {
 
-constexpr uint32_t kLightRacedataGlobal = 0x809BD728;  // RaceConfig::spInstance
 constexpr uint32_t kLightPlayerCount = 0x24;           // u8, race scenario player count
 constexpr uint32_t kLightInlinePlayers = 12;
 // LightMgrHolder: nw4r::ut::List acquiredLightsList at 0x0 (head, tail, u16 count, u16 link offset)
@@ -36,7 +35,7 @@ std::unordered_map<uint32_t, uint32_t> g_sharedLights;
 uint32_t g_nextShared = 0;
 
 bool ManyPlayers() {
-    const uint32_t racedata = Memory::Read32(kLightRacedataGlobal);
+    const uint32_t racedata = Memory::Read32(MKW_GADDR(809BD728));
     return racedata != 0 && Memory::Read8(racedata + kLightPlayerCount) > kLightInlinePlayers;
 }
 

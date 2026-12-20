@@ -36,7 +36,6 @@ extern "C" uint32_t MKW100_PlayerSlotOffset(uint32_t index);
 
 namespace {
 
-constexpr uint32_t KartLod_Racedata = 0x809BD728;     // RaceConfig::spInstance
 constexpr uint32_t KartLod_RacerCount = 0x24;         // u8
 constexpr uint32_t KartLod_PlayerType = 0x38;         // per scenario player: 0 local human, 1 CPU, 4 online
 constexpr uint32_t KartLod_LowDetail = 2;             // "_4"
@@ -62,7 +61,7 @@ bool KartLod_UseLowDetail(uint32_t racer) {
     const ModBuild::Kind kind = ModBuild::Current();
     if (kind != ModBuild::Kind::None && kind != ModBuild::Kind::ItemFever && kind != ModBuild::Kind::FormulaKart &&
         kind != ModBuild::Kind::SplitScreen8) return false;
-    const uint32_t rd = Memory::Read32(KartLod_Racedata);
+    const uint32_t rd = Memory::Read32(MKW_GADDR(809BD728));
     if (rd < 0x80000000u || rd >= 0x98000000u) return false;
     if (forced < 0 && (!RuntimeConfigFile::LowDetailCpus(true) || Memory::Read8(rd + KartLod_RacerCount) <= 12)) {
         return false;
@@ -113,7 +112,7 @@ extern "C" void ArchiveMgr_LoadCourseArchive_80540760(CpuContext* ctx) {
     if (ctx->gpr[6] == 0 && forced != 0) {
         bool use = forced == 1;
         if (forced < 0 && RuntimeConfigFile::LowDetailCourse(false)) {
-            const uint32_t rd = Memory::Read32(KartLod_Racedata);
+            const uint32_t rd = Memory::Read32(MKW_GADDR(809BD728));
             use = rd >= 0x80000000u && rd < 0x98000000u && Memory::Read8(rd + KartLod_RacerCount) > 12;
         }
         if (use) {

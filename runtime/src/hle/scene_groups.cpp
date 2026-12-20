@@ -23,12 +23,11 @@ namespace {
 
 constexpr uint32_t kScnStockPlayers = 12;
 constexpr uint32_t kScnStockChildren = 768;      // the constant in 0x80562444
-constexpr uint32_t kScnRacedata = 0x809BD728;    // Racedata*, u8 player count at +0x24
 
 bool gInCreateScnGroup = false;  // game thread only
 
 uint32_t ScnPlayerCount() {
-    const uint32_t racedata = Memory::Read32(kScnRacedata);
+    const uint32_t racedata = Memory::Read32(MKW_GADDR(809BD728));
     return racedata == 0 ? 0 : Memory::Read8(racedata + 0x24);
 }
 

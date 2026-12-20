@@ -66,10 +66,8 @@
 
 namespace {
 
-constexpr uint32_t kRaceHeapRacedataGlobal = 0x809BD728;  // RaceConfig::spInstance
 constexpr uint32_t kRaceHeapPlayerCount = 0x24;           // u8, race scenario player count
 constexpr uint32_t kRaceHeapInlinePlayers = 12;
-constexpr uint32_t kRkSystem = 0x802A4080;                // EGG::System object
 constexpr uint32_t kSceneManager = 0x54;
 constexpr uint32_t kCurrentScene = 0xC;
 constexpr uint32_t kSceneId = 0x28;
@@ -91,7 +89,6 @@ constexpr uint32_t kRootHeapsSda = 0x5CA0;
 constexpr uint32_t kRootHeapDebug = 0x20;
 constexpr uint32_t kArenaSize = 40u << 20;
 constexpr uint32_t kArenaFromEnd = 0xFFFFFFE0;     // alignment -32: MEMAllocFromExpHeapEx allocates from the end
-constexpr uint32_t kCreateExpHeapEx = 0x80198CA8;  // MEMCreateExpHeapEx(start, size, flags)
 // Zeroed blocks, as the struct heaps give (GameScene creates those with flag 1 and its objects
 // count on it: unzeroed arena blocks left a G3D heap's objects with stale fields), and thread
 // safe, as archives are loaded on another thread.
@@ -118,7 +115,7 @@ uint32_t g_arenaLogAt = kPeakStep;
 // race scene's struct heaps are nearly full even at 12 (850 KB left, where Item Fever wants 900 KB
 // for its dropped items' models).
 bool OverflowActive() {
-    const uint32_t racedata = Memory::Read32(kRaceHeapRacedataGlobal);
+    const uint32_t racedata = Memory::Read32(MKW_GADDR(809BD728));
     if (racedata == 0) {
         return false;
     }
@@ -131,7 +128,7 @@ uint32_t CurrentGameScene() {
     if (g_enteringScene != 0) {
         return g_enteringScene;
     }
-    const uint32_t manager = Memory::Read32(kRkSystem + kSceneManager);
+    const uint32_t manager = Memory::Read32(MKW_GADDR(802A4080) + kSceneManager);
     const uint32_t scene = manager == 0 ? 0 : Memory::Read32(manager + kCurrentScene);
     if (scene == 0) {
         return 0;
@@ -281,7 +278,7 @@ void CreateArena(CpuContext* ctx, uint32_t parent) {
         ctx->gpr[3] = start;
         ctx->gpr[4] = kArenaSize;
         ctx->gpr[5] = kArenaFlags;
-        InvokeIndirectCpu(kCreateExpHeapEx, ctx);
+        InvokeIndirectCpu(MKW_GADDR(80198CA8), ctx);
         g_arena = ctx->gpr[3];
         g_arenaParent = debug;
     }
@@ -351,7 +348,7 @@ uint32_t RaceHeap_FallbackFree(CpuContext* ctx, uint32_t egg) {
     for (const uint32_t field : behind) {
         if (SceneRvlHeap(scene, field) == 0) continue;
         ctx->gpr[3] = Memory::Read32(scene + field);
-        InvokeIndirectCpu(0x80226C88, ctx);
+        InvokeIndirectCpu(MKW_GADDR(80226C88), ctx);
         free += ctx->gpr[3];
         *ctx = saved;
     }

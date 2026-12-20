@@ -16,6 +16,7 @@
 #include "auto_driver.h"
 
 #include "boot_race.h"
+#include "guest_abi/guest_region.h"
 #include "memory.h"
 #include "runtime_log.h"
 
@@ -26,11 +27,8 @@
 
 namespace {
 
-constexpr uint32_t kRaceinfoGlobal = 0x809BD730;     // Raceinfo*: players** at +0xC, stage at +0x28
 constexpr uint32_t kRaceinfoStage = 0x28;            // u32, 2 once the race is running
 constexpr uint32_t kRaceinfoPlayerCheckpoint = 0xA;  // u16, the racer's current checkpoint
-constexpr uint32_t kKartManager = 0x809C18F8;        // Kart::Manager*: KartPlayer** at +0x20
-constexpr uint32_t kKmpManager = 0x809BD6E8;         // KMP::Manager*: Section<CKPT>* at +0x20
 constexpr uint32_t kKmpCkptSection = 0x20;           // Holder** at +0, u16 count at +4
 constexpr uint32_t kCkptRight = 0x8;                 // CKPT: Vec2 left (x, z) at +0, Vec2 right
 constexpr uint32_t kCkptNext = 0x13;                 // u8, 0xFF on the last checkpoint
@@ -73,7 +71,7 @@ bool KartPose(uint32_t kart, float& x, float& z, float& forwardX, float& forward
 
 // Midpoint of checkpoint `index`'s left and right points, `ahead` links further along.
 bool CheckpointTarget(uint32_t index, uint32_t ahead, float& x, float& z) {
-    const uint32_t manager = Memory::Read32(kKmpManager);
+    const uint32_t manager = Memory::Read32(MKW_GADDR(809BD6E8));
     if (!InGuestRam(manager)) return false;
     const uint32_t section = Memory::Read32(manager + kKmpCkptSection);
     if (!InGuestRam(section)) return false;
@@ -97,7 +95,7 @@ uint32_t Raw(uint32_t section, uint32_t index) {
 
 // The route point `ahead` links past the ENPT point nearest (x, z).
 bool RouteTarget(float x, float z, uint32_t ahead, float& tx, float& tz) {
-    const uint32_t manager = Memory::Read32(kKmpManager);
+    const uint32_t manager = Memory::Read32(MKW_GADDR(809BD6E8));
     if (!InGuestRam(manager)) return false;
     const uint32_t points = Memory::Read32(manager + kKmpEnptSection);
     const uint32_t paths = Memory::Read32(manager + kKmpEnphSection);
@@ -156,12 +154,12 @@ void AutoDriver::FillPad(PADStatus& status) {
     // its results page stays up for a screenshot instead of being skipped.
     static const bool holdAward = std::getenv("MKW100_TEST_AWARD_HOLD") != nullptr;
     if (holdAward) {
-        const uint32_t racedata = Memory::Read32(0x809BD728);
+        const uint32_t racedata = Memory::Read32(MKW_GADDR(809BD728));
         if (InGuestRam(racedata) && Memory::Read32(racedata + 0x20 + 0xB50) == 11) return;
     }
 
-    const uint32_t raceinfo = Memory::Read32(kRaceinfoGlobal);
-    const uint32_t kartManager = Memory::Read32(kKartManager);
+    const uint32_t raceinfo = Memory::Read32(MKW_GADDR(809BD730));
+    const uint32_t kartManager = Memory::Read32(MKW_GADDR(809C18F8));
     if (!InGuestRam(raceinfo) || !InGuestRam(kartManager)) {
         // Outside a race: tap A so any screen waiting for a press moves on.
         status.button = (g_frame / 15) % 2 == 0 ? PAD_BUTTON_A : 0;

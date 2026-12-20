@@ -26,17 +26,13 @@
 
 namespace {
 
-constexpr uint32_t kPositionsRacedataGlobal = 0x809BD728;  // RaceConfig::spInstance
-constexpr uint32_t kPositionsRaceinfoGlobal = 0x809BD730;
 constexpr uint32_t kRacePlayerCount = 0x24;       // u8, race scenario settings
 constexpr uint32_t kPositionsStackSlots = 12;          // the stack arrays' size
 constexpr uint32_t kPositionsMaxRacers = 255;  // PlayerSlots::kMaxPlayers
-// The function's double constants (lfd 0x160/0x168/0x170 off 0x80890000).
-constexpr uint32_t kTieBreak = 0x80890160;   // k1
-constexpr uint32_t kTimeBase = 0x80890168;   // k2
-constexpr uint32_t kIntBias = 0x80890170;    // 2^52, the u32 -> double conversion bias
-
-double ReadDouble(uint32_t address) { return std::bit_cast<double>(Memory::Read64(address)); }
+// The function's double constants (lfd off PAL 0x80890000+0x160/0x168/0x170, identical across regions).
+constexpr uint64_t kTieBreakBits = 0x3F847AE140000000ULL;  // k1 = (double)0.01f
+constexpr uint64_t kTimeBaseBits = 0x4156E378C0000000ULL;  // k2 = 6000099.0
+constexpr uint64_t kIntBiasBits = 0x4330000000000000ULL;   // 2^52, the u32 -> double conversion bias
 
 // (double)value the way the game converts an unsigned word: (2^52 + value) - 2^52.
 double FromUnsigned(uint32_t value, double bias) {
@@ -46,7 +42,7 @@ double FromUnsigned(uint32_t value, double bias) {
 } // namespace
 
 extern "C" void GMData_HandlePositionTracking_805336d8(CpuContext* ctx) {
-    const uint32_t count = Memory::Read8(Memory::Read32(kPositionsRacedataGlobal) + kRacePlayerCount);
+    const uint32_t count = Memory::Read8(Memory::Read32(MKW_GADDR(809BD728)) + kRacePlayerCount);
     if (count <= kPositionsStackSlots) {
         MKW_GUEST_NEXT(805336D8)(ctx);
         return;
@@ -55,10 +51,10 @@ extern "C" void GMData_HandlePositionTracking_805336d8(CpuContext* ctx) {
         throw std::runtime_error("mkw100 race positions: more racers than slots");
     }
     const uint32_t self = ctx->gpr[3];
-    const uint32_t raceinfoPlayers = Memory::Read32(Memory::Read32(kPositionsRaceinfoGlobal) + 0xC);
-    const double k1 = ReadDouble(kTieBreak);
-    const double k2 = ReadDouble(kTimeBase);
-    const double bias = ReadDouble(kIntBias);
+    const uint32_t raceinfoPlayers = Memory::Read32(Memory::Read32(MKW_GADDR(809BD730)) + 0xC);
+    const double k1 = std::bit_cast<double>(kTieBreakBits);
+    const double k2 = std::bit_cast<double>(kTimeBaseBits);
+    const double bias = std::bit_cast<double>(kIntBiasBits);
 
     std::array<double, kPositionsMaxRacers> keys{};
     std::array<uint8_t, kPositionsMaxRacers> racers{};

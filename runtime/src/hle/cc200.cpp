@@ -51,7 +51,6 @@ namespace {
 // Off: Mirror is vanilla Mirror.
 constexpr bool kMirrorIs200cc = true;
 
-constexpr uint32_t kCcRacedataGlobal = 0x809BD728;   // RaceConfig::spInstance
 constexpr uint32_t kCcRacesSettings = 0x20 + 0xB48;  // races scenario settings
 constexpr uint32_t kCcEngineClass = 0x4;
 constexpr uint32_t kCcGameMode = 0x8;
@@ -66,8 +65,6 @@ constexpr float kCcBrakeDriftAccel = -1.5f;
 constexpr float kCcFastFallGravity = 0.39f;
 constexpr float kCcCannonExit = 2.0f / 3.0f;         // Pulsar's cannonExit
 constexpr float kCcFastFallWheelGravity = 0.3f;     // Pulsar's fastFallingWheelGravity
-constexpr uint32_t kCcCreateEffects = 0x806A19D8;   // Effects::Player::CreateAndUpdateEffectsByIdxVelocity
-constexpr uint32_t kCcFadeEffects = 0x806A1B68;     // Effects::Player::FollowFadeEffectsByIdxVelocity
 
 // Brake drifting per kart Status this frame (UpdateKartSpeed), for the sparks and the sound.
 std::unordered_map<uint32_t, bool> g_brakeDrifting;
@@ -91,15 +88,16 @@ constexpr Cc200SpeedGlobal kCcSpeedGlobals[] = {
     {0x808CB550, 70.0f},     // unknown_70
     {0x808B5C78, 3.0f},      // regular boost acceleration
 };
-constexpr uint32_t kCcMinDriftSpeedRatio = 0x808B5B1C;  // 0.55, divided by the factor
 
 bool g_ccis200 = false;
 bool g_ccglobalsScaled = false;
 
 void Cc200ApplyGlobals(bool scaled) {
     const float f = scaled ? kCcGlobalFactor : 1.0f;
-    for (const Cc200SpeedGlobal& g : kCcSpeedGlobals) Memory::WriteFloat32(g.addr, g.vanilla * f);
-    Memory::WriteFloat32(kCcMinDriftSpeedRatio, 0.55f / f);
+    for (const Cc200SpeedGlobal& g : kCcSpeedGlobals) {
+        Memory::WriteFloat32(GuestRegion::Translate(g.addr), g.vanilla * f);
+    }
+    Memory::WriteFloat32(MKW_GADDR(808B5B1C), 0.55f / f);
     g_ccglobalsScaled = scaled;
 }
 
@@ -111,7 +109,7 @@ uint32_t Cc200CallGuest(CpuContext* ctx, uint32_t function, uint32_t r3) {
 
 // ControllerHolder for a kart Status: Link::GetControllerHolder(status->link).
 uint32_t Cc200ControllerHolderOf(CpuContext* ctx, uint32_t status) {
-    return Cc200CallGuest(ctx, 0x805903F4, Memory::Read32(status + 0x18));
+    return Cc200CallGuest(ctx, MKW_GADDR(805903F4), Memory::Read32(status + 0x18));
 }
 
 bool Cc200IsBrakeDrifting(CpuContext* ctx, uint32_t status) {
@@ -159,7 +157,7 @@ bool ReplacesMirror() { return kMirrorIs200cc; }
 } // namespace Cc200
 
 extern "C" void Cc200_ComputeStats_80591fa4(CpuContext* ctx) {
-    const bool site = ctx->lr == 0x8058F674;
+    const bool site = ctx->lr == MKW_GADDR(8058F674);
     MKW_GUEST_NEXT(80591FA4)(ctx);
     const uint32_t stats = ctx->gpr[3];
     if (!g_ccis200 || !site || stats == 0) return;
@@ -174,7 +172,7 @@ extern "C" void Cc200_UpdateKartSpeed_8057ab68(CpuContext* ctx) {
     const uint32_t movement = ctx->gpr[3];
     const uint32_t lr = ctx->lr;
     MKW_GUEST_NEXT(8057AB68)(ctx);
-    if (!g_ccis200 || lr != 0x80579914) return;
+    if (!g_ccis200 || lr != MKW_GADDR(80579914)) return;
     const uint32_t ret = ctx->gpr[3];
     const uint32_t status = Memory::Read32(Memory::Read32(movement) + 0x4);  // pointers->kartStatus
     const bool braking = status != 0 && Cc200IsBrakeDrifting(ctx, status);
@@ -186,7 +184,7 @@ extern "C" void Cc200_UpdateKartSpeed_8057ab68(CpuContext* ctx) {
 REGISTER_NATIVE_WRAPPER_AS(0x8057AB68, Cc200_UpdateKartSpeed_8057ab68, "Cc200_UpdateKartSpeed_8057ab68");
 
 extern "C" void Cc200_StatusUpdateFromInput_8059487c(CpuContext* ctx) {
-    if (g_ccis200 && ctx->lr == 0x805967A8) {
+    if (g_ccis200 && ctx->lr == MKW_GADDR(805967A8)) {
         const uint32_t status = ctx->gpr[3];
         const uint32_t physics = ctx->gpr[4];
         const uint32_t airtime = Memory::Read32(status + 0x1C);
@@ -221,7 +219,7 @@ REGISTER_NATIVE_WRAPPER_AS(0x80584D58, Cc200_UpdateCannon_80584d58, "Cc200_Updat
 
 // 200cc wheel fast falling (see the header).
 extern "C" void Cc200_WheelPhysicsUpdate_8059a278(CpuContext* ctx) {
-    if (g_ccis200 && ctx->lr == 0x805973B8) {
+    if (g_ccis200 && ctx->lr == MKW_GADDR(805973B8)) {
         const uint32_t kart = ctx->gpr[28];                        // Kart::Player (a Link)
         const uint32_t status = Memory::Read32(Memory::Read32(kart) + 0x4);
         const uint32_t gravity = ctx->gpr[4];                      // Vec3 on the caller's stack
@@ -250,8 +248,8 @@ REGISTER_NATIVE_WRAPPER_AS(0x8059A278, Cc200_WheelPhysicsUpdate_8059a278, "Cc200
 // GetDriftState call, which goes on to return the drift state as before.
 extern "C" void Cc200_GetDriftState_805911d8(CpuContext* ctx) {
     const uint32_t lr = ctx->lr;
-    if (g_ccis200 && (lr == 0x80698050 || lr == 0x80698F90)) {
-        const bool kartEffects = lr == 0x80698050;
+    if (g_ccis200 && (lr == MKW_GADDR(80698050) || lr == MKW_GADDR(80698F90))) {
+        const bool kartEffects = lr == MKW_GADDR(80698050);
         const uint32_t effects = ctx->gpr[kartEffects ? 31 : 30];
         const uint32_t player = ctx->gpr[3];
         const uint32_t status = player ? Memory::Read32(Memory::Read32(player) + 0x4) : 0;
@@ -266,7 +264,7 @@ extern "C" void Cc200_GetDriftState_805911d8(CpuContext* ctx) {
             ctx->gpr[5] = first;
             ctx->gpr[6] = end;
             ctx->gpr[7] = 1;
-            InvokeIndirectCpu(BrakeDriftingNow(status) ? kCcCreateEffects : kCcFadeEffects, ctx);
+            InvokeIndirectCpu(BrakeDriftingNow(status) ? MKW_GADDR(806A19D8) : MKW_GADDR(806A1B68), ctx);
             *ctx = saved;
         }
     }

@@ -32,10 +32,6 @@
 
 namespace {
 
-constexpr uint32_t kItemPlayerCount = 0x809C38B8;  // u8
-constexpr uint32_t kItemBattle = 0x809C38BB;       // u8: battle (targets the best score)
-constexpr uint32_t kItemTeams = 0x809C38BD;        // u8: team VS (skips the thrower's team)
-constexpr uint32_t kRaceinfo = 0x809BD730;         // Raceinfo*
 constexpr uint32_t kRaceinfoPlayers = 0xC;         // RaceinfoPlayer** by player id
 constexpr uint32_t kRaceinfoRanking = 0x18;        // u8* player id by place - 1
 constexpr uint32_t kPlayerState = 0x38;            // RaceinfoPlayer: bit 0x2 finished
@@ -47,10 +43,10 @@ bool InRam(uint32_t a) { return a >= 0x80000000u && a < 0x98000000u; }
 // The target of a blue shell nobody threw, in normal VS past 12 racers; false for every other case
 // (the game's code decides those).
 bool UnownedTarget(uint32_t shell, uint32_t& target) {
-    const uint32_t count = Memory::Read8(kItemPlayerCount);
+    const uint32_t count = Memory::Read8(MKW_GADDR(809C38B8));
     if (count <= 12 || (Memory::Read32(shell + kShellFlags) & 0x8000) == 0) return false;  // thrown: the game's
-    if (Memory::Read8(kItemBattle) != 0 || Memory::Read8(kItemTeams) != 0) return false;
-    const uint32_t raceinfo = Memory::Read32(kRaceinfo);
+    if (Memory::Read8(MKW_GADDR(809C38BB)) != 0 || Memory::Read8(MKW_GADDR(809C38BD)) != 0) return false;
+    const uint32_t raceinfo = Memory::Read32(MKW_GADDR(809BD730));
     if (!InRam(raceinfo)) return false;
     const uint32_t players = Memory::Read32(raceinfo + kRaceinfoPlayers);
     const uint32_t ranking = Memory::Read32(raceinfo + kRaceinfoRanking);

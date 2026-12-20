@@ -117,7 +117,6 @@ namespace {
 
 uint32_t Clamp(uint32_t teams) { return std::clamp(teams, 2u, Teams::kMaxTeams); }
 
-constexpr uint32_t kTeamsRacedata = 0x809BD728;     // RaceConfig::spInstance
 constexpr uint32_t kTeamsRaceModeFlags = 0x20 + 0xB70;  // race scenario settings modeFlags
 constexpr uint32_t kTeamsRaceNumber = 0x20 + 0xB6C;     // race scenario: race of the series (u8)
 constexpr uint32_t kTeamsFlag = 2;
@@ -287,7 +286,7 @@ uint32_t AwardSection(uint32_t section) {
     constexpr uint32_t kCourseWinning = 0x37, kCourseLosing = 0x38;
     constexpr uint32_t kCameraVsWin = 8, kCameraLosing = 12;
     if ((section != kSectionTeamVsAward && section != kSectionVsAward) || !Active()) return section;
-    const uint32_t rd = Memory::Read32(kTeamsRacedata);
+    const uint32_t rd = Memory::Read32(MKW_GADDR(809BD728));
     const auto standings = LastStandings();
     if (rd == 0 || standings.empty()) return section;
     const uint32_t best = standings.front().Score();
@@ -576,7 +575,7 @@ struct TeamsHitScope {
     uint32_t saved = 0;
     TeamsHitScope() {
         if (g_teamHits.load() || !Teams::Active()) return;
-        const uint32_t rd = Memory::Read32(kTeamsRacedata);
+        const uint32_t rd = Memory::Read32(MKW_GADDR(809BD728));
         if (rd == 0) return;
         flagsAddr = rd + kTeamsRaceModeFlags;
         saved = Memory::Read32(flagsAddr);

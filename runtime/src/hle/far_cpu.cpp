@@ -33,10 +33,8 @@ extern "C" uint32_t MKW100_PlayerSlotOffset(uint32_t index);
 
 namespace {
 
-constexpr uint32_t FarCpu_Racedata = 0x809BD728;      // RaceConfig::spInstance
 constexpr uint32_t FarCpu_RacerCount = 0x24;          // u8
 constexpr uint32_t FarCpu_PlayerType = 0x38;          // per scenario player: 1 CPU
-constexpr uint32_t FarCpu_KartManager = 0x809C18F8;   // Kart::Manager*: Kart::Player** at +0x20, u8 count at +0x24
 constexpr uint32_t FarCpu_PlayerClip = 0x6C;          // Kart::Player: ClipInfo*
 constexpr uint32_t FarCpu_ClipFar = 0x8;              // ClipInfo: squared far distance
 constexpr uint32_t FarCpu_ClipDistance = 0xC;         // ClipInfo: squared camera distance, screen 0
@@ -75,7 +73,7 @@ uint32_t g_farCpuFrame = 0;
 extern "C" void FarCpu_KartManagerUpdate_8058ffe8(CpuContext* ctx) {
     const FarCpuConfig& c = FarCpu_Settings();
     const uint32_t mgr = ctx->gpr[3];
-    const uint32_t rd = Memory::Read32(FarCpu_Racedata);
+    const uint32_t rd = Memory::Read32(MKW_GADDR(809BD728));
     if ((c.distance > 0 || c.log) && FarCpu_InRam(mgr) && FarCpu_InRam(rd) && Memory::Read8(rd + FarCpu_RacerCount) > 12) {
         const uint32_t players = Memory::Read32(mgr + 0x20);
         const uint32_t count = std::min<uint32_t>(Memory::Read8(mgr + 0x24), FarCpu_Racers);

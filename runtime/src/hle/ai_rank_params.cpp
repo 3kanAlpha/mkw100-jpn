@@ -21,14 +21,13 @@
 
 namespace {
 
-constexpr uint32_t kRankParamsRacedataGlobal = 0x809BD728;  // RaceConfig::spInstance
 constexpr uint32_t kRankParamsPlayerCount = 0x24;           // u8, race scenario player count
 constexpr uint32_t kRankParamsEntries = 12;
 
 } // namespace
 
 extern "C" void AIRankParams_Get_8073ac88(CpuContext* ctx) {
-    const uint32_t racedata = Memory::Read32(kRankParamsRacedataGlobal);
+    const uint32_t racedata = Memory::Read32(MKW_GADDR(809BD728));
     const uint32_t count = racedata == 0 ? 0 : Memory::Read8(racedata + kRankParamsPlayerCount);
     const uint32_t index = ctx->gpr[4];
     if (count > kRankParamsEntries && index < count) {

@@ -76,6 +76,14 @@ public sealed class ArrayOverflowSites
     /// <summary>A list holding <paramref name="sites"/>, keeping this list's trace setting.</summary>
     public ArrayOverflowSites With(IEnumerable<Site> sites) => new(sites, TraceSignedBytes);
 
+    /// <summary>The same sites keyed by <paramref name="region"/>'s guest addresses.</summary>
+    public ArrayOverflowSites ForRegion(GuestAddressTable table, GuestRegion region) =>
+        region == GuestRegion.Pal
+            ? this
+            : new ArrayOverflowSites(
+                _all.Select(site => site with { Address = table.Map(site.Address, region) }),
+                TraceSignedBytes);
+
     public bool TryGet(uint address, out Site site) => _sites.TryGetValue(address, out site!);
 
     /// <summary>The lifted IR of <paramref name="ins"/>, rewritten when it is a listed site.</summary>

@@ -36,8 +36,6 @@ constexpr bool kScaleItemLimits = true;
 // 100-racer oracle race: 14 of 648 pulls (2.2%) -> 8 of 662 (1.2%).
 constexpr bool kRarerFieldItems = true;
 constexpr uint32_t kItemStockPlayers = 12;
-constexpr uint32_t kItemRacedata = 0x809BD728;      // Racedata*, u8 player count at +0x24
-constexpr uint32_t kItemObjProperties = 0x809C2F48; // Item::ObjProperties[15]
 constexpr uint32_t kItemObjStride = 0x74;
 constexpr uint32_t kItemObjLimit = 0x4;
 constexpr uint32_t kItemObjKinds = 15;
@@ -57,7 +55,7 @@ bool ItemFeverPack() {
 bool KeepsStockLimit(uint32_t id) { return IsFieldItem(id) || (id == 14 && ItemFeverPack()); }
 
 uint32_t ItemPlayerCount() {
-    const uint32_t racedata = Memory::Read32(kItemRacedata);
+    const uint32_t racedata = Memory::Read32(MKW_GADDR(809BD728));
     return racedata == 0 ? 0 : Memory::Read8(racedata + 0x24);
 }
 
@@ -70,7 +68,7 @@ extern "C" void ItemObjProperties_ComputeCapacities_80790fb8(CpuContext* ctx) {
     const uint32_t players = ItemPlayerCount();
     if (kScaleItemLimits && players > kItemStockPlayers) {
         for (uint32_t i = 0; i < kItemObjKinds; ++i) {
-            const uint32_t address = kItemObjProperties + i * kItemObjStride + kItemObjLimit;
+            const uint32_t address = MKW_GADDR(809C2F48) + i * kItemObjStride + kItemObjLimit;
             const uint32_t stock = Memory::Read32(address);
             if (!KeepsStockLimit(i)) {
                 Memory::Write32(address, (stock * players + kItemStockPlayers - 1) / kItemStockPlayers);

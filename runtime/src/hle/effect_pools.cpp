@@ -28,7 +28,6 @@ constexpr uint32_t kCountFields[] = {0x4, 0x8, 0xC, 0x10};  // effects, emitters
 constexpr uint32_t kUnitBytes[] = {160, 312, 220, 232};      // their sizes in CreateMemoryManager
 constexpr uint32_t kHeadroom = 13u << 20;  // left free: Item Fever later needs about 12.3 MB in one block (5x crashed it)
 constexpr uint32_t kExpHeapMagic = 0x45585048;  // 'EXPH', MEMiHeapHead
-constexpr uint32_t kAllocatableForExpHeap = 0x80199180;  // MEM::GetAllocatableSizeForExpHeapEx(heap, align)
 uint32_t g_failed = 0;
 
 } // namespace
@@ -41,7 +40,7 @@ static uint32_t HeapAllocatable(CpuContext* ctx, uint32_t heap) {
     const CpuContext saved = *ctx;
     ctx->gpr[3] = rvl;
     ctx->gpr[4] = 32;
-    InvokeIndirectCpu(kAllocatableForExpHeap, ctx);
+    InvokeIndirectCpu(MKW_GADDR(80199180), ctx);
     const uint32_t size = ctx->gpr[3];
     *ctx = saved;
     return size;
@@ -56,7 +55,7 @@ extern "C" void EffectPools_CreateMemoryManager_80224768(CpuContext* ctx) {
     static const char* const testScale = std::getenv("MKW100_TEST_EFFECT_SCALE");
     if (config >= 0x80000000u) {
         uint32_t heap = Memory::Read32(config);
-        if (heap == 0) heap = Memory::Read32(0x8038CC00 - 23904);  // the game's default (r13 - 0x5D60)
+        if (heap == 0) heap = Memory::Read32(MKW_GADDR(80386EA0));  // the game's default (r13 - 0x5D60)
         uint64_t base = 544;
         for (int i = 0; i < 4; ++i) base += uint64_t(Memory::Read32(config + kCountFields[i]) & 0xFFFF) * kUnitBytes[i] + 32;
         const uint32_t free = HeapAllocatable(ctx, heap);

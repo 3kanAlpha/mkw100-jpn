@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$InstallRoot,
     [int]$Jobs = 6,
@@ -175,11 +175,23 @@ try {
     $rel = Join-Path $assets 'StaticR.rel'
     if (-not (Test-Path $dol)) { Copy-Item -LiteralPath (Join-Path $OriginalWorkspace 'Assets\main.dol') -Destination $dol }
     if (-not (Test-Path $rel)) { Copy-Item -LiteralPath (Join-Path $OriginalWorkspace 'Assets\StaticR.rel') -Destination $rel }
-    $expectedDol = '80d18895b39c63bd80f457398bfcbb91b7d16ac116a41a88967e954080155b05'
-    $expectedRel = '16d9d146112541fefea701ecb5bc1a496f9d50e4a752fbb5b6778e7c6399f67d'
-    if ((Get-FileHash $dol -Algorithm SHA256).Hash.ToLowerInvariant() -ne $expectedDol -or
-        (Get-FileHash $rel -Algorithm SHA256).Hash.ToLowerInvariant() -ne $expectedRel) {
-        throw 'Clean PAL RMCP01 DOL/REL checksum mismatch; refusing translation.'
+    $dolHash = (Get-FileHash $dol -Algorithm SHA256).Hash.ToLowerInvariant()
+    $relHash = (Get-FileHash $rel -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($dolHash -eq '80d18895b39c63bd80f457398bfcbb91b7d16ac116a41a88967e954080155b05' -and
+        $relHash -eq '16d9d146112541fefea701ecb5bc1a496f9d50e4a752fbb5b6778e7c6399f67d') {
+        $Region = 'P'
+        $ProjectRel = 'projects\mkwii\recomp.yml'
+        $GameLabel = 'PAL RMCP01'
+    } elseif ($dolHash -eq '1b9621ef7c5d97dada103e50e5389730e67f3c2545dda592edd4b5843655af91' -and
+              $relHash -eq '88539012d357a1420724e51dc7e351192ce696da4b0045994895518a3fad6fae') {
+        $Region = 'J'
+        $ProjectRel = 'projects\mkwii-ntsc-j\recomp.yml'
+        $GameLabel = 'NTSC-J RMCJ01'
+    } else {
+        throw ('Clean PAL RMCP01 / NTSC-J RMCJ01 DOL/REL checksum mismatch (dol=' + $dolHash + ', rel=' + $relHash + '); refusing translation.')
+    }
+    if ($Region -ne 'P' -and $ModPack) {
+        throw ('Mod builds are currently supported for PAL RMCP01 only; detected ' + $GameLabel + '. Build the base game without mod flags.')
     }
     if ($useSubmodule) {
         Record 'Aurora: the repo''s aurora-main submodule'
@@ -188,7 +200,7 @@ try {
         Record 'Aurora: junction to the install''s BuildWorkspace aurora-main'
     }
     MakeJunction (Join-Path $OriginalWorkspace 'Dependencies') (Join-Path $Repo 'Dependencies')
-    Record 'Clean PAL inputs validated; shared Dependencies are a junction (not copied).'
+    Record ('Clean ' + $GameLabel + ' inputs validated; shared Dependencies are a junction (not copied).')
     if ($ModPack) {
         if ($SplitScreen8) { $ModPack = Join-Path $Repo $ModPack }
         $ModPack = [IO.Path]::GetFullPath($ModPack)
@@ -291,7 +303,7 @@ try {
     Require $translatorDll 'new fork translator CLI'
     Record 'Translator targets .NET 8; Major roll-forward allows the installed .NET 10 runtime.'
     InvokeTool $dotnet.Source @('--roll-forward','Major',$translatorDll,'--help') '01b_translator_hostcheck'
-    $project = Join-Path $Repo 'projects\mkwii\recomp.yml'
+    $project = Join-Path $Repo $ProjectRel
     $metadata = Join-Path $Repo 'generated\base_translation_output.json'
     $functions = Join-Path $Repo 'generated\functions'
     $shards = Join-Path $Repo 'generated\build_shards'
@@ -304,14 +316,14 @@ try {
         (Join-Path $generated 'base_translation_sources.bin'),'--no-function-files','--prune-stale',
         '--threads',"$threads") '02_translate'
     InvokeTool $dotnet.Source @('--roll-forward','Major',$translatorDll,'emit-base-manifest','--project',$project,'--out',$baseMan,
-        '--functions-dir',$functions,'--translation-output-metadata',$metadata,'--region','P') '03_manifest'
+        '--functions-dir',$functions,'--translation-output-metadata',$metadata,'--region',$Region) '03_manifest'
     if ($ModPack) {
         $retroOut = Join-Path $Repo $ModOut
         New-Item -ItemType Directory -Path $retroOut -Force | Out-Null
         $modArgs = @('--roll-forward','Major',$translatorDll,'translate-mod','--project',$project,'--profile',$ModProfile,
             '--base-manifest',(Join-Path $baseMan 'mkwii_base_manifest.json'),'--base-translation-output-metadata',$metadata,
             '--code-pul',$retroPul,'--mod-root',$ModPack,'--mod-name',$ModName,
-            '--region','P','--out',$retroOut,'--prefer-cached-inputs','--emit-cpp','--threads',"$threads")
+            '--region',$Region,'--out',$retroOut,'--prefer-cached-inputs','--emit-cpp','--threads',"$threads")
         if ($RetroRewind) { $modArgs += '--skip-retro-wfc' }
         InvokeTool $dotnet.Source $modArgs '03b_translate_mod'
     }

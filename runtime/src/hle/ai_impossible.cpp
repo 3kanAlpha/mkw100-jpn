@@ -29,7 +29,6 @@
 
 namespace {
 
-constexpr uint32_t kImpossibleRacedata = 0x809BD728;  // RaceConfig::spInstance
 constexpr uint32_t kImpossibleCpuMode = 0x20 + 0xB48 + 0x14;  // races scenario settings cpuMode
 constexpr uint32_t kImpossibleHard = 2;
 constexpr uint32_t kImpossibleGameMode = 0x20 + 0xB48 + 0x8;  // races scenario settings gameMode (0 GP)
@@ -43,7 +42,7 @@ constexpr uint32_t kImpossibleActionBytes = 12 * 8;
 extern "C" void AIParams_Load_8073aca8(CpuContext* ctx) {
     const uint32_t params = ctx->gpr[3];
     MKW_GUEST_NEXT(8073ACA8)(ctx);
-    const uint32_t racedata = Memory::Read32(kImpossibleRacedata);
+    const uint32_t racedata = Memory::Read32(MKW_GADDR(809BD728));
     if (params == 0 || racedata == 0 || Memory::Read32(racedata + kImpossibleCpuMode) != kImpossibleHard) return;
     // A 200cc Grand Prix (the GP class page's Mirror button, Hard CPUs) is Very Hard at least.
     const bool gp200 = Cc200::Active() && Memory::Read32(racedata + kImpossibleGameMode) == 0;

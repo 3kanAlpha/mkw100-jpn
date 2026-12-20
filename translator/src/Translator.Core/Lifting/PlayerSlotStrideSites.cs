@@ -49,6 +49,14 @@ public sealed class PlayerSlotStrideSites
 
     public bool Contains(uint address) => _sites.Contains(address);
 
+    /// <summary>The same sites keyed by <paramref name="region"/>'s guest addresses.</summary>
+    public PlayerSlotStrideSites ForRegion(GuestAddressTable table, GuestRegion region) =>
+        region == GuestRegion.Pal
+            ? this
+            : new PlayerSlotStrideSites(
+                _sites.Select(address => table.Map(address, region)),
+                _derefs.Select(address => table.Map(address, region)));
+
     /// <summary>The lifted IR of <paramref name="ins"/>, rewritten when it is a listed deref site.</summary>
     public IReadOnlyList<IrInstruction> RewriteDeref(PpcInstruction ins, IReadOnlyList<IrInstruction> ir)
     {

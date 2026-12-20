@@ -52,19 +52,16 @@ namespace {
 
 namespace fs = std::filesystem;
 
-constexpr uint32_t kNameTables = 0x808B3960;              // LoadKartArchive's r29
-constexpr uint32_t kCharacterNames = kNameTables + 304;   // const char*[character]: "mr", "bpc", ...
-constexpr uint32_t kKartNames = kNameTables + 496;        // const char*[kart < 36]: "sdf_kart", ...
+constexpr uint32_t kNameTablesPal = 0x808B3960;           // LoadKartArchive's r29
+constexpr uint32_t kCharacterNamesOffset = 304;           // const char*[character]: "mr", "bpc", ...
+constexpr uint32_t kKartNamesOffset = 496;                // const char*[kart < 36]: "sdf_kart", ...
 constexpr uint32_t kKarts = 36;
 constexpr uint32_t kCharacters = 24;                      // Miis have no skins
 constexpr uint32_t kNoColour = 2;
 constexpr uint32_t kFullDetail = 0;
-constexpr uint32_t kRacedata = 0x809BD728;                // RaceConfig::spInstance
 constexpr uint32_t kRacerCount = 0x24;
 constexpr uint32_t kPlayerType = 0x38;                    // 1: CPU
 constexpr uint32_t kCpuType = 1;
-constexpr uint32_t kPathReturn = 0x80540EF8;              // snprintf in LoadKartArchive
-constexpr uint32_t kPathReturn2 = 0x8054104C;             // and in its twin
 constexpr uint32_t kMaxSkin = 100;
 constexpr const char* kDiscPrefix = "/mkw100/skins/";
 
@@ -166,7 +163,7 @@ std::string GuestString(uint32_t address, uint32_t max) {
 }
 
 bool IsCpu(uint32_t racer) {
-    const uint32_t racedata = Memory::Read32(kRacedata);
+    const uint32_t racedata = Memory::Read32(MKW_GADDR(809BD728));
     return racedata >= 0x80000000u && racer < Memory::Read8(racedata + kRacerCount) &&
            Memory::Read32(racedata + MKW100_PlayerSlotOffset(racer) + kPlayerType) == kCpuType;
 }
@@ -226,8 +223,9 @@ bool BaseSkins::OnLoadKartArchive(CpuContext* ctx) {
     if (!g_active || ctx->gpr[7] != kNoColour || ctx->gpr[8] != kFullDetail) return false;
     const uint32_t racer = ctx->gpr[4], kart = ctx->gpr[5], character = ctx->gpr[6];
     if (kart >= kKarts || character >= kCharacters || !IsCpu(racer)) return false;
-    const std::string kartName = GuestString(Memory::Read32(kKartNames + kart * 4), 32);
-    const std::string characterName = GuestString(Memory::Read32(kCharacterNames + character * 4), 16);
+    const uint32_t nameTables = GuestRegion::Translate(kNameTablesPal);
+    const std::string kartName = GuestString(Memory::Read32(nameTables + kKartNamesOffset + kart * 4), 32);
+    const std::string characterName = GuestString(Memory::Read32(nameTables + kCharacterNamesOffset + character * 4), 16);
     if (kartName.empty() || characterName.empty()) return false;
     const std::vector<uint8_t>& skins = SkinsFor(kartName, characterName);
     if (skins.empty()) return false;
@@ -241,7 +239,7 @@ bool BaseSkins::OnLoadKartArchive(CpuContext* ctx) {
 extern "C" void BaseSkins_Snprintf_80011938(CpuContext* ctx) {
     const uint32_t from = ctx->lr, buffer = ctx->gpr[3], size = ctx->gpr[4];
     MKW_GUEST_NEXT(80011938)(ctx);
-    if (BaseSkins::g_pendingSkin == 0 || (from != BaseSkins::kPathReturn && from != BaseSkins::kPathReturn2)) return;
+    if (BaseSkins::g_pendingSkin == 0 || (from != MKW_GADDR(80540EF8) && from != MKW_GADDR(8054104C))) return;
     const uint8_t skin = BaseSkins::g_pendingSkin;
     BaseSkins::g_pendingSkin = 0;
     std::string path = BaseSkins::GuestString(buffer, size);

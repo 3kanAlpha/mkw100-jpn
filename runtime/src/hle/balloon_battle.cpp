@@ -36,17 +36,8 @@
 
 namespace {
 
-constexpr uint32_t kBalloonGlobal = 0x809C4748;
 constexpr uint32_t kBalloonClass = 11;
-constexpr uint32_t kBalloonKartManager = 0x809C18F8;  // u8 player count at +0x24
-constexpr uint32_t kBalloonRacedata = 0x809BD728;
-constexpr uint32_t kBalloonRaceinfo = 0x809BD730;     // players at +0xC
-constexpr uint32_t kBalloonOperatorNew = 0x80229DCC;
-constexpr uint32_t kBalloonObjCtor = 0x8086E224;      // Balloon(this, index, group), 0x1E4 bytes
 constexpr uint32_t kBalloonObjSize = 0x1E4;
-constexpr uint32_t kBalloonAttach = 0x8086EC5C;       // obj, frame, player, slot, arg
-constexpr uint32_t kBalloonDrop = 0x8086F01C;         // obj, frame, arg, arg
-constexpr uint32_t kBalloonSteal = 0x8086EE50;        // obj, frame, player, slot
 constexpr uint32_t kBalloonInlineSize = 0x4F8;
 constexpr uint32_t kBalloonInlinePool = 120;
 constexpr uint32_t kBalloonsHeld = 5;
@@ -64,7 +55,7 @@ uint32_t g_balloonCount = 0;
 std::vector<Balloon> g_balloons;
 
 uint32_t BalloonPlayerCount() {
-    const uint32_t mgr = Memory::Read32(kBalloonKartManager);
+    const uint32_t mgr = Memory::Read32(MKW_GADDR(809C18F8));
     return mgr == 0 ? 0 : Memory::Read8(mgr + 0x24);
 }
 
@@ -98,8 +89,8 @@ void Construct(CpuContext* ctx, uint32_t mgr) {
     g_balloons.assign(10 * n, Balloon{});
     for (uint32_t i = 0; i < g_balloons.size(); ++i) {
         const uint32_t group = i / (5 * n);
-        const uint32_t obj = Guest(ctx, kBalloonOperatorNew, {kBalloonObjSize});
-        if (obj != 0) Guest(ctx, kBalloonObjCtor, {obj, i, group});
+        const uint32_t obj = Guest(ctx, MKW_GADDR(80229DCC), {kBalloonObjSize});
+        if (obj != 0) Guest(ctx, MKW_GADDR(8086E224), {obj, i, group});
         g_balloons[i] = Balloon{obj, group, n, kBalloonsHeld};
         if (i < kBalloonInlinePool) {
             Memory::Write32(mgr + 4 + 8 * i, obj);
@@ -122,7 +113,7 @@ void Init(CpuContext* ctx, uint32_t mgr) {
         b.slot = kBalloonsHeld;
         VCall(ctx, b.obj, 0xC);
     }
-    const uint32_t racedata = Memory::Read32(kBalloonRacedata);
+    const uint32_t racedata = Memory::Read32(MKW_GADDR(809BD728));
     const uint32_t gametype = Memory::Read32(racedata + 0xB74);
     const uint32_t gamemode = Memory::Read32(racedata + 0xB70);
     uint32_t limit = 0x78;
@@ -155,7 +146,7 @@ void Grab(CpuContext* ctx, uint32_t mgr, uint32_t player, uint32_t group, uint32
     for (uint32_t k = 0; k < picked.size(); ++k) {
         Balloon& b = g_balloons[picked[k]];
         const uint32_t held = Memory::Read8(e);
-        Guest(ctx, kBalloonAttach, {b.obj, start + k * step, player, held, arg6});
+        Guest(ctx, MKW_GADDR(8086EC5C), {b.obj, start + k * step, player, held, arg6});
         b.owner = player;
         b.slot = held;
         Memory::Write32(e + 4 + 4 * held, b.obj);
@@ -174,7 +165,7 @@ void Release(CpuContext* ctx, uint32_t mgr, uint32_t player, uint32_t arg5, uint
         const uint32_t slot = Memory::Read8(e) - 1;
         for (Balloon& b : g_balloons) {
             if (b.owner != player || b.slot != slot) continue;
-            Guest(ctx, kBalloonDrop, {b.obj, start + k * step, arg5, arg6});
+            Guest(ctx, MKW_GADDR(8086F01C), {b.obj, start + k * step, arg5, arg6});
             b.owner = n;
             b.slot = kBalloonsHeld;
             Memory::Write32(e + 4 + 4 * slot, 0);
@@ -200,13 +191,13 @@ void Transfer(CpuContext* ctx, uint32_t mgr, uint32_t thief, uint32_t victim, ui
             if (b.owner != victim || b.slot != slot) continue;
             const uint32_t held = Memory::Read8(et);
             if (held < kBalloonsHeld) {
-                Guest(ctx, kBalloonSteal, {b.obj, start + k * step, thief, held});
+                Guest(ctx, MKW_GADDR(8086EE50), {b.obj, start + k * step, thief, held});
                 b.owner = thief;
                 b.slot = held;
                 Memory::Write32(et + 4 + 4 * held, b.obj);
                 Memory::Write8(et, held + 1);
             } else {
-                Guest(ctx, kBalloonDrop, {b.obj, start + k * step, 1, 1});
+                Guest(ctx, MKW_GADDR(8086F01C), {b.obj, start + k * step, 1, 1});
                 b.owner = n;
                 b.slot = kBalloonsHeld;
             }
@@ -234,20 +225,20 @@ struct Saved {
 extern "C" void BalloonMgr_CreateInstance_808697bc(CpuContext* ctx) {
     const uint32_t n = BalloonPlayerCount();
     g_balloonNative = n > kBalloonInline;
-    if (!g_balloonNative || Memory::Read32(kBalloonGlobal) != 0) {
+    if (!g_balloonNative || Memory::Read32(MKW_GADDR(809C4748)) != 0) {
         MKW_GUEST_NEXT(808697BC)(ctx);
         return;
     }
-    const uint32_t racedata = Memory::Read32(kBalloonRacedata);
+    const uint32_t racedata = Memory::Read32(MKW_GADDR(809BD728));
     const uint32_t mode = Memory::Read32(racedata + 0xB70);
     const uint32_t battleType = Memory::Read32(racedata + 0xB78);
     if (!((mode == 3 || mode == 9 || mode == 10) && battleType == 0)) return;
     Saved s(ctx);
     g_balloonCount = n;
     const uint32_t size = std::max<uint32_t>(kBalloonInlineSize, (0x4EC + n + 3) & ~3u);
-    const uint32_t mgr = Guest(ctx, kBalloonOperatorNew, {size});
+    const uint32_t mgr = Guest(ctx, MKW_GADDR(80229DCC), {size});
     if (mgr != 0) {
-        Memory::Write32(kBalloonGlobal, mgr);
+        Memory::Write32(MKW_GADDR(809C4748), mgr);
         ArrayOverflow::InitWindows(ArrayOverflow::Class(kBalloonClass), ctx);
         Construct(ctx, mgr);
     }
@@ -269,7 +260,7 @@ extern "C" void BalloonMgr_Update_80869b2c(CpuContext* ctx) {
     if (!g_balloonNative) return MKW_GUEST_NEXT(80869B2C)(ctx);
     Saved s(ctx);
     const uint32_t mgr = s.r3;
-    const uint32_t racedata = Memory::Read32(kBalloonRacedata);
+    const uint32_t racedata = Memory::Read32(MKW_GADDR(809BD728));
     const uint32_t gametype = Memory::Read32(racedata + 0xB74);
     if (Memory::Read32(mgr + 0x4E4) == Memory::Read32(mgr + 0x4E8) && gametype != 5 && gametype != 6) {
         // Retro Rewind's KO Royale starts racers with its own balloon count (its AddStartingBalloons
@@ -280,7 +271,7 @@ extern "C" void BalloonMgr_Update_80869b2c(CpuContext* ctx) {
             Grab(ctx, mgr, p, Memory::Read32(player + 0xCC) & 0xFF, 1, 0, royale ? royale : 3, 0x14);
         }
     }
-    const uint32_t players = Memory::Read32(Memory::Read32(kBalloonRaceinfo) + 0xC);
+    const uint32_t players = Memory::Read32(Memory::Read32(MKW_GADDR(809BD730)) + 0xC);
     for (uint32_t p = 0; p < g_balloonCount; ++p) {
         const uint32_t info = Memory::Read32(players + 4 * p);
         if ((Memory::Read32(info + 0x38) & 0x10) == 0) continue;
@@ -351,25 +342,25 @@ extern "C" void BattleAI_InitTeamLists_80727f60(CpuContext* ctx) {
     const uint32_t self = s.r3;
     const uint32_t counts[2] = {std::min<uint32_t>(ctx->gpr[5], kTeamListSlots),   // +0xC0: team 1
                                 std::min<uint32_t>(ctx->gpr[4], kTeamListSlots)};  // +0xC4: team 0
-    const uint32_t players = Memory::Read32(Memory::Read32(0x809C2BE8) + 0x14);
+    const uint32_t players = Memory::Read32(Memory::Read32(MKW_GADDR(809C2BE8)) + 0x14);
     uint32_t lists[2];
     for (uint32_t l = 0; l < 2; ++l) {
-        lists[l] = Guest(ctx, kBalloonOperatorNew, {0x1C});
+        lists[l] = Guest(ctx, MKW_GADDR(80229DCC), {0x1C});
         if (lists[l] != 0) {
             for (uint32_t k = 0; k < kTeamListSlots; ++k) Memory::Write32(lists[l] + 4 * k, 0);
             Memory::Write32(lists[l] + 0x18, counts[l]);
         }
         Memory::Write32(self + 0xC0 + 4 * l, lists[l]);
     }
-    const uint32_t racedata = Memory::Read32(kBalloonRacedata);
+    const uint32_t racedata = Memory::Read32(MKW_GADDR(809BD728));
     uint32_t filled[2] = {0, 0};
     for (uint32_t i = 0; i < players; ++i) {
         const uint32_t team = Memory::Read32(PlayerSlots::PlayerAddress(racedata, racedata + 0x20, i) + 0xCC);
         if (team > 1) continue;
         const uint32_t l = team == 0 ? 1 : 0;
         if (filled[l] >= counts[l] || lists[l] == 0) continue;
-        const uint32_t kartPlayer = Guest(ctx, 0x80590100, {Memory::Read32(kBalloonKartManager), i});
-        const uint32_t kart = Guest(ctx, 0x805910C0, {kartPlayer});
+        const uint32_t kartPlayer = Guest(ctx, MKW_GADDR(80590100), {Memory::Read32(MKW_GADDR(809C18F8)), i});
+        const uint32_t kart = Guest(ctx, MKW_GADDR(805910C0), {kartPlayer});
         Memory::Write32(lists[l] + 4 * filled[l]++, kart);
     }
     s.Done(self);
@@ -386,19 +377,18 @@ namespace {
 constexpr uint32_t kObjListOffsets[] = {0x1C, 0x24, 0x2C, 0x34, 0x3C, 0x40, 0x48};
 constexpr uint32_t kObjListBase = 200;
 constexpr uint32_t kObjListPerPlayer = 12;
-constexpr uint32_t kOperatorNewArray = 0x80229DF0;
 }
 
 extern "C" void ObjectsMgr_ct_8082a38c(CpuContext* ctx) {
     MKW_GUEST_NEXT(8082A38C)(ctx);
-    const uint32_t racedata = Memory::Read32(kBalloonRacedata);
+    const uint32_t racedata = Memory::Read32(MKW_GADDR(809BD728));
     const uint32_t players = racedata == 0 ? 0 : Memory::Read8(racedata + 0x24);
     if (players <= kBalloonInline) return;
     Saved s(ctx);
     const uint32_t mgr = s.r3;
     const uint32_t bytes = 4 * (kObjListBase + kObjListPerPlayer * players);
     for (uint32_t off : kObjListOffsets) {
-        const uint32_t list = Guest(ctx, kOperatorNewArray, {bytes});
+        const uint32_t list = Guest(ctx, MKW_GADDR(80229DF0), {bytes});
         if (list != 0) Memory::Write32(mgr + off, list);
     }
     s.Done(mgr);
@@ -418,7 +408,7 @@ constexpr uint32_t kPlayerBattleScore = 0x22;
 }
 
 extern "C" void GMDataBattle_HandlePositionTracking_80538418(CpuContext* ctx) {
-    const uint32_t racedata = Memory::Read32(kBalloonRacedata);
+    const uint32_t racedata = Memory::Read32(MKW_GADDR(809BD728));
     const uint32_t count = racedata == 0 ? 0 : Memory::Read8(racedata + 0x24);
     if (count <= kBalloonInline) return MKW_GUEST_NEXT(80538418)(ctx);
     Saved s(ctx);
@@ -465,7 +455,6 @@ constexpr uint32_t kRaceinfoTimers = 0x14;
 constexpr uint32_t kRaceinfoKmgHolder = 0x3C;    // null outside battles
 constexpr uint32_t kRacedataCourse = 0xB68;
 constexpr uint32_t kRacedataBattleType = 0xB78;  // 0: balloon battle, else coin runners
-constexpr uint32_t kKmgArenaIndex = 0x80538344;  // KMGHolder::ConvertArenaIdToIdx(holder, course)
 constexpr uint32_t kKmgArenaRow = 22;
 constexpr uint32_t kKmgBalloonSeconds = 0x10;
 constexpr uint32_t kKmgCoinSeconds = 0x1DC;
@@ -476,11 +465,11 @@ extern "C" void Raceinfo_ct_805327a0(CpuContext* ctx) {
     RankIcons::NewRace();  // every race, battle or not: the old scene's icon buffers are gone
     MKW_GUEST_NEXT(805327A0)(ctx);
     const uint32_t raceinfo = ctx->gpr[3];
-    const uint32_t racedata = Memory::Read32(kBalloonRacedata);
+    const uint32_t racedata = Memory::Read32(MKW_GADDR(809BD728));
     const uint32_t holder = raceinfo == 0 ? 0 : Memory::Read32(raceinfo + kRaceinfoKmgHolder);
     if (racedata == 0 || holder == 0 || Memory::Read8(racedata + 0x24) <= kBalloonInline) return;
     Saved s(ctx);
-    const int32_t arena = int16_t(Guest(ctx, kKmgArenaIndex, {holder, Memory::Read32(racedata + kRacedataCourse)}));
+    const int32_t arena = int16_t(Guest(ctx, MKW_GADDR(80538344), {holder, Memory::Read32(racedata + kRacedataCourse)}));
     const uint32_t table =
         Memory::Read32(racedata + kRacedataBattleType) == 0 ? kKmgBalloonSeconds : kKmgCoinSeconds;
     const uint32_t row = Memory::Read32(holder + 4) + uint32_t(arena * int32_t(kKmgArenaRow)) + table;

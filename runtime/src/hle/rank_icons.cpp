@@ -30,11 +30,9 @@ namespace {
 constexpr uint32_t kFirstPlace = 13;
 constexpr uint32_t kLastPlace = PlayerSlots::kMaxPlayers;
 constexpr uint32_t kMaxTplBytes = 0xB440;  // a 180x128 RGB5A3 TPL is 0xB440 bytes (64x64 RGBA8: 0x4040)
-constexpr uint32_t kIconRkSystem = 0x802A4080;
 constexpr uint32_t kIconSceneManager = 0x54;    // EGG::SceneManager*: current scene at +0xC
 constexpr uint32_t kIconStructsDebug = 0xC90;   // GameScene: EGG::ExpHeap* (MEM2; see race_heap.cpp)
 constexpr uint32_t kIconRvlHeap = 0x10;
-constexpr uint32_t kIconAllocFromExpHeap = 0x80198D88;  // MEMAllocFromExpHeapEx(heap, size, align)
 
 std::array<int8_t, kLastPlace + 1> g_file{};          // 0 unread, 1 read, -1 missing
 std::array<std::vector<uint8_t>, kLastPlace + 1> g_bytes;
@@ -70,7 +68,7 @@ bool ReadFile(uint32_t place) {
 }
 
 uint32_t AllocBuffer(CpuContext* ctx) {
-    const uint32_t manager = Memory::Read32(kIconRkSystem + kIconSceneManager);
+    const uint32_t manager = Memory::Read32(MKW_GADDR(802A4080) + kIconSceneManager);
     const uint32_t scene = manager ? Memory::Read32(manager + 0xC) : 0;
     const uint32_t debug = scene ? Memory::Read32(scene + kIconStructsDebug) : 0;
     const uint32_t heap = debug ? Memory::Read32(debug + kIconRvlHeap) : 0;
@@ -79,7 +77,7 @@ uint32_t AllocBuffer(CpuContext* ctx) {
     ctx->gpr[3] = heap;
     ctx->gpr[4] = kMaxTplBytes;
     ctx->gpr[5] = 32;
-    InvokeIndirectCpu(kIconAllocFromExpHeap, ctx);
+    InvokeIndirectCpu(MKW_GADDR(80198D88), ctx);
     const uint32_t tpl = ctx->gpr[3];
     *ctx = entry;
     return tpl >= 0x80000000u ? tpl : 0;

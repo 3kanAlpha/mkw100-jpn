@@ -94,11 +94,23 @@ var profileMergeParts = profile?.Name is { } mergeProfileName &&
     ? Translator.Core.Lifting.ProfileMerges.Load(
         Path.Combine(Path.GetDirectoryName(mergeSitesPath) ?? ".", "profile-merges.txt"), mergeProfileName)
     : Array.Empty<Translator.Core.Lifting.ProfileMerges.Part>();
+var projectGuestRegion = project is not null
+    ? GuestRegions.FromGameId(project.Identity.GameId)
+    : GuestRegion.Pal;
+GuestAddressTable? siteRegionTable = null;
+if (project is not null && projectGuestRegion != GuestRegion.Pal &&
+    (project.Translation.PlayerSlotSitesPath is not null || project.Translation.ArraySitesPath is not null))
+{
+    siteRegionTable = GuestAddressTable.Load(GuestAddressTable.DefaultPath(project.Runtime.NativeRegistrationRoot));
+}
 if (project?.Translation.PlayerSlotSitesPath is { } playerSlotSitesPath)
 {
-    Translator.Core.Lifting.PlayerSlotStrideSites.Current = profileMergeParts.Count > 0
+    var slotSites = profileMergeParts.Count > 0
         ? Translator.Core.Lifting.ProfileMerges.MergeSlots(playerSlotSitesPath, profileMergeParts)
         : Translator.Core.Lifting.PlayerSlotStrideSites.Load(playerSlotSitesPath, profile?.Name);
+    if (siteRegionTable is not null)
+        slotSites = slotSites.ForRegion(siteRegionTable, projectGuestRegion);
+    Translator.Core.Lifting.PlayerSlotStrideSites.Current = slotSites;
 }
 if (project?.Translation.ArraySitesPath is { } arraySitesPath)
 {
@@ -109,6 +121,8 @@ if (project?.Translation.ArraySitesPath is { } arraySitesPath)
         ? Translator.Core.Lifting.ProfileMerges.Merge(arraySites, profile!.Name, profileMergeParts)
         : arraySites.Where(site => site.Profile is null ||
             string.Equals(site.Profile, profile?.Name, StringComparison.OrdinalIgnoreCase));
+    if (siteRegionTable is not null)
+        arraySites = arraySites.ForRegion(siteRegionTable, projectGuestRegion);
     Translator.Core.Lifting.ArrayOverflowSites.Current = arraySites;
     if (profileMergeParts.Count > 0)
         Console.WriteLine($"[mkw100] profile {profile!.Name} combines " +
@@ -4216,7 +4230,7 @@ static TranslationOptions WithProjectCodegenPolicy(
 // addresses inside one build of that pack (projects/mkwii/mkw100/mod-builds.txt). Another build
 // has other code there, so its sites are left out with a warning instead of failing the build or
 // rewriting the wrong instructions; the runtime caps such a build at 12 racers (mod_build.cpp).
-static void Mkw100CheckModBuild(string? profileName, byte[] kamekCodeSha1)
+void Mkw100CheckModBuild(string? profileName, byte[] kamekCodeSha1)
 {
     var digest = Convert.ToHexString(kamekCodeSha1).ToLowerInvariant();
     Console.WriteLine($"[mkw100] {profileName ?? "mod"} Kamek code SHA-1 {digest}");
@@ -4240,7 +4254,12 @@ static void Mkw100CheckModBuild(string? profileName, byte[] kamekCodeSha1)
     if (arraySites is not null)
         Translator.Core.Lifting.ArrayOverflowSites.Current = arraySites.Where(site => site.Profile is null);
     if (Translator.Core.Lifting.PlayerSlotStrideSites.SourcePath is { } slotPath)
-        Translator.Core.Lifting.PlayerSlotStrideSites.Current = Translator.Core.Lifting.PlayerSlotStrideSites.Load(slotPath, null);
+    {
+        var baseSlots = Translator.Core.Lifting.PlayerSlotStrideSites.Load(slotPath, null);
+        if (siteRegionTable is not null)
+            baseSlots = baseSlots.ForRegion(siteRegionTable, projectGuestRegion);
+        Translator.Core.Lifting.PlayerSlotStrideSites.Current = baseSlots;
+    }
     Console.WriteLine($"[mkw100] WARNING: this {profileName} Code.pul is not a build MKW100's {profileName} fixes were measured on " +
         $"(known: {string.Join(", ", known)}). Its pack-specific fixes are left out and the game caps it at 12 racers. " +
         "See docs/mkw100/UPDATING.md.");

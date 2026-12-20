@@ -39,26 +39,15 @@
 
 namespace {
 
-constexpr uint32_t kSpeedoNew = 0x80229DCC;            // operator new(size), the current heap
-constexpr uint32_t kLayoutUIControlCtor = 0x8063D798;
-constexpr uint32_t kCtrlRaceBaseVtable = 0x808D3A98;
+constexpr uint32_t kCtrlRaceBaseVtablePal = 0x808D3A98;
 constexpr uint32_t kCtrlRaceBaseSize = 0x198;
 constexpr uint32_t kHudSlot = 0x190;                   // CtrlRaceBase: u8 hudSlotId
-constexpr uint32_t kPageAddControl = 0x8060246C;       // Page::AddControl(page, index, control, 0)
-constexpr uint32_t kLoaderCtor = 0x805C2C18;           // ControlLoader(this, control)
-constexpr uint32_t kLoaderLoad = 0x805C2C60;           // Load(this, folder, ctrl, variant, anims)
 constexpr uint32_t kAnimator = 0x98;                   // LayoutUIControl: UIAnimator
-constexpr uint32_t kGetAnimationGroup = 0x8063C820;    // UIAnimator::GetAnimationGroupById
-constexpr uint32_t kPlayAtFrameAndDisable = 0x8063CB20;
-constexpr uint32_t kUpdatePausePosition = 0x807EC3E0;  // CtrlRaceBase::UpdatePausePosition(this)
-constexpr uint32_t kHudSlotColorEnable = 0x807EBF20;   // CtrlRaceBase::HudSlotColorEnable(this, pane, bool)
 
-constexpr uint32_t kArchiveMgr = 0x809BD738;           // ArchiveMgr*: ArchivesHolder** at +0x4
 constexpr uint32_t kHolderUi = 2;
 constexpr uint32_t kHolderArchives = 0x4;              // ArchiveFile* (0x24 each)
 constexpr uint32_t kArchiveFileSize = 0x24;
 
-constexpr uint32_t kKartManager = 0x809C18F8;          // Kart::Manager*: Kart::Player** at +0x20
 constexpr uint32_t kKartBody = 0x1C + 0x8;             // Player: Pointers at +0x1C; kartBody
 constexpr uint32_t kKartMovement = 0x1C + 0x28;
 constexpr uint32_t kPhysicsHolder = 0x90;              // Body
@@ -66,7 +55,6 @@ constexpr uint32_t kPhysics = 0x4;                     // PhysicsHolder
 constexpr uint32_t kSpeed2 = 0xB0, kSpeed3 = 0xC8, kEngineSpeed = 0x14C;
 constexpr uint32_t kHardSpeedLimit = 0x2C;             // Movement
 
-constexpr uint32_t kRacedata = 0x809BD728;
 constexpr uint32_t kScenarioPlayer = 0x28;             // Racedata + 0x20 + 8
 constexpr uint32_t kPlayerLocal = 0x5;                 // s8 local player index
 constexpr uint32_t kPlayerType = 0x10;                 // 0 = local human
@@ -124,7 +112,7 @@ bool InRam(uint32_t a) { return (a >= 0x80000000u && a < 0x81800000u) || (a >= 0
 
 // The racer the hud slot belongs to: the local human whose local index is the slot.
 uint32_t RacerOfSlot(uint32_t slot) {
-    const uint32_t rd = Memory::Read32(kRacedata);
+    const uint32_t rd = Memory::Read32(MKW_GADDR(809BD728));
     if (rd == 0) return 0xFFFFFFFF;
     const uint32_t count = Memory::Read8(rd + 0x24);
     for (uint32_t i = 0; i < count; ++i) {
@@ -135,7 +123,7 @@ uint32_t RacerOfSlot(uint32_t slot) {
 }
 
 float KartSpeed(uint32_t racer) {
-    const uint32_t manager = Memory::Read32(kKartManager);
+    const uint32_t manager = Memory::Read32(MKW_GADDR(809C18F8));
     if (!InRam(manager) || racer >= Memory::Read8(manager + 0x24)) return 0.0f;
     const uint32_t player = Memory::Read32(Memory::Read32(manager + 0x20) + 4 * racer);
     if (!InRam(player)) return 0.0f;
@@ -158,13 +146,13 @@ float KartSpeed(uint32_t racer) {
 
 void Animate(CpuContext* ctx, const CpuContext& saved, uint32_t control, const uint32_t (&frames)[7]) {
     for (uint32_t g = 0; g < 7; ++g) {
-        const uint32_t group = Call(ctx, saved, kGetAnimationGroup, control + kAnimator, g);
+        const uint32_t group = Call(ctx, saved, MKW_GADDR(8063C820), control + kAnimator, g);
         if (!InRam(group)) continue;
         *ctx = saved;
         ctx->gpr[3] = group;
         ctx->gpr[4] = 0;
         ctx->fpr[1].d = static_cast<double>(frames[g]);
-        InvokeIndirectCpu(kPlayAtFrameAndDisable, ctx);
+        InvokeIndirectCpu(MKW_GADDR(8063CB20), ctx);
     }
     *ctx = saved;
 }
@@ -189,7 +177,7 @@ void HudSpeedometerUpdate(CpuContext* ctx, uint32_t control) {
     }
     const uint32_t frames[7] = {hundreds, tens, units, dot, tenths, hundredths, thousandths};
     // As Pulsar's OnUpdate: CtrlRaceBase::UpdatePausePosition places the control (off screen until it runs).
-    Call(ctx, saved, kUpdatePausePosition, control);
+    Call(ctx, saved, MKW_GADDR(807EC3E0), control);
     Animate(ctx, saved, control, frames);
 }
 
@@ -202,7 +190,7 @@ struct RegisterSpeedoAssets {
 
 // ArchivesHolder::ArchivesHolder(this, u16 archiveCount): the UI holder gets a third archive.
 extern "C" void HudSpeedo_ArchivesHolderCtor_8052a538(CpuContext* ctx) {
-    if (ctx->lr == 0x8052A190 && (ctx->gpr[4] & 0xFFFF) == 2 && SpeedoProduct()) {
+    if (ctx->lr == MKW_GADDR(8052A190) && (ctx->gpr[4] & 0xFFFF) == 2 && SpeedoProduct()) {
         ctx->gpr[4] = 3;
         RT_LOGF("speedometer", "UI archive holder: 3 archives\n");
     }
@@ -212,8 +200,8 @@ REGISTER_NATIVE_WRAPPER_AS(0x8052A538, HudSpeedo_ArchivesHolderCtor_8052a538, "H
 
 // ArchiveFile::Load(this, path, ...): the UI holder's third archive is our file.
 extern "C" void HudSpeedo_ArchiveFileLoad_80518e10(CpuContext* ctx) {
-    if (ctx->lr == 0x8052AA30 && SpeedoProduct()) {
-        const uint32_t mgr = Memory::Read32(kArchiveMgr);
+    if (ctx->lr == MKW_GADDR(8052AA30) && SpeedoProduct()) {
+        const uint32_t mgr = Memory::Read32(MKW_GADDR(809BD738));
         const uint32_t holders = InRam(mgr) ? Memory::Read32(mgr + 0x4) : 0;
         const uint32_t ui = InRam(holders) ? Memory::Read32(holders + 4 * kHolderUi) : 0;
         const uint32_t archives = InRam(ui) ? Memory::Read32(ui + kHolderArchives) : 0;
@@ -231,7 +219,7 @@ REGISTER_NATIVE_WRAPPER_AS(0x80518E10, HudSpeedo_ArchiveFileLoad_80518e10, "HudS
 // Page::InitControlGroup(page, count) from Pages::RaceHUD::OnInit: room for the speedometers, then
 // build them in the extra slots.
 extern "C" void HudSpeedo_InitControlGroup_8060245c(CpuContext* ctx) {
-    const bool raceHud = ctx->lr == 0x808562D4;
+    const bool raceHud = ctx->lr == MKW_GADDR(808562D4);
     if (!raceHud) {
         MKW_GUEST_NEXT(8060245C)(ctx);
         return;
@@ -248,21 +236,21 @@ extern "C" void HudSpeedo_InitControlGroup_8060245c(CpuContext* ctx) {
     const CpuContext saved = *ctx;
     const uint32_t type = players == 3 ? 4 : players;
     for (uint32_t i = 0; i < extra; ++i) {
-        const uint32_t control = Call(ctx, saved, kSpeedoNew, kCtrlRaceBaseSize);
+        const uint32_t control = Call(ctx, saved, MKW_GADDR(80229DCC), kCtrlRaceBaseSize);
         if (!InRam(control)) break;
-        Call(ctx, saved, kLayoutUIControlCtor, control);
-        Memory::Write32(control, kCtrlRaceBaseVtable);
+        Call(ctx, saved, MKW_GADDR(8063D798), control);
+        Memory::Write32(control, GuestRegion::Translate(kCtrlRaceBaseVtablePal));
         for (uint32_t o = 0x174; o < kCtrlRaceBaseSize; o += 4) Memory::Write32(control + o, 0);
         Memory::Write8(control + kHudSlot, uint8_t(i));
-        Call(ctx, saved, kPageAddControl, page, base + i, control, 0);
+        Call(ctx, saved, MKW_GADDR(8060246C), page, base + i, control, 0);
         char variant[16];
         std::snprintf(variant, sizeof variant, "Speedo_%u_%u", type, i);
         WriteText(kVariantText, variant);
-        Call(ctx, saved, kLoaderCtor, kLoader, control);
-        Call(ctx, saved, kLoaderLoad, kLoader, kFolderText, kCtrlText, kVariantText, kAnimTable);
+        Call(ctx, saved, MKW_GADDR(805C2C18), kLoader, control);
+        Call(ctx, saved, MKW_GADDR(805C2C60), kLoader, kFolderText, kCtrlText, kVariantText, kAnimTable);
         // As Pulsar's CtrlRaceSpeedo::Init: the digit and km/h panes take the player's HUD colour
         // (without it they stay unlit).
-        for (uint32_t p = 0; p < 8; ++p) Call(ctx, saved, kHudSlotColorEnable, control, kPaneNames + p * 0x10, 1);
+        for (uint32_t p = 0; p < 8; ++p) Call(ctx, saved, MKW_GADDR(807EBF20), control, kPaneNames + p * 0x10, 1);
         gSpeedos[i] = control;
         const uint32_t zero[7] = {0, 0, 0, 0, 0, 0, 0};
         Animate(ctx, saved, control, zero);

@@ -35,21 +35,12 @@ namespace {
 constexpr uint32_t kVsControlCount = 0x3D8;      // page: internal control count, 6
 constexpr uint32_t kVsControlCursor = 0x654;     // page: next control index for AddControl
 
-constexpr uint32_t kOperatorNew = 0x80229DCC;
-constexpr uint32_t kAddControl = 0x8060246C;     // MenuInteractable: page, index, control, 0
-constexpr uint32_t kSprintf = 0x80011938;        // snprintf(buffer, size, format, ...)
-constexpr uint32_t kUpDownCtor = 0x8063E960;
-constexpr uint32_t kUpDownLoad = 0x8063EBDC;
 constexpr uint32_t kUpDownSize = 1480;
 constexpr uint32_t kUpDownId = 0x20C;            // the page's handlers read the row id here
 constexpr uint32_t kUpDownHandlerFields = 0x29C; // copies of the three handler pointers
-constexpr uint32_t kTextCtor = 0x806405D0;
-constexpr uint32_t kTextLoad = 0x806406B0;
 constexpr uint32_t kTextSize = 1140;
 constexpr uint32_t kTextInner = 0x174;           // the TextControl the UpDown displays through
 constexpr uint32_t kTextHandlerField = 0x178;
-constexpr uint32_t kTextInfoInit = 0x805CD94C;
-constexpr uint32_t kSetMessage = 0x8063DDB4;     // LayoutUIControl: control, bmg id, Text::Info*
 
 constexpr uint32_t kLabelBmg = 3450;             // "Number of Races"
 constexpr uint32_t kValueBmg = 3451;             // the number in Text::Info intToPass[0]
@@ -136,31 +127,32 @@ void ShiftTree(uint32_t control, float dy) {
 
 uint32_t BuildRow(CpuContext* ctx, uint32_t page, const RacersPage& kind) {
     const RacersStrings& at = &kind == &kBattlePage ? kBattleStringsAt : kVsStringsAt;
-    const uint32_t strings = kind.strings;
+    const uint32_t strings = GuestRegion::Translate(kind.strings);
+    const uint32_t variants = GuestRegion::Translate(kind.variants);
     const CpuContext entry = *ctx;
     const uint32_t sp = entry.gpr[1] - 0x80;
     Memory::Write32(sp, entry.gpr[1]);
     ctx->gpr[1] = sp;
     const CpuContext base = *ctx;
 
-    *ctx = base; ctx->gpr[3] = kUpDownSize; const uint32_t row = Call(ctx, kOperatorNew);
-    *ctx = base; ctx->gpr[3] = kTextSize; const uint32_t text = Call(ctx, kOperatorNew);
+    *ctx = base; ctx->gpr[3] = kUpDownSize; const uint32_t row = Call(ctx, MKW_GADDR(80229DCC));
+    *ctx = base; ctx->gpr[3] = kTextSize; const uint32_t text = Call(ctx, MKW_GADDR(80229DCC));
     if (row == 0 || text == 0) { *ctx = entry; return 0; }
-    *ctx = base; ctx->gpr[3] = row; Call(ctx, kUpDownCtor);
-    *ctx = base; ctx->gpr[3] = text; Call(ctx, kTextCtor);
+    *ctx = base; ctx->gpr[3] = row; Call(ctx, MKW_GADDR(8063E960));
+    *ctx = base; ctx->gpr[3] = text; Call(ctx, MKW_GADDR(806405D0));
     // Set before Load: Load already fires the change handlers with the initial option.
     RememberRow(page, row, text);
 
     const uint32_t index = Memory::Read32(page + kVsControlCursor);
     Memory::Write32(page + kVsControlCursor, index + 1);
     *ctx = base; ctx->gpr[3] = page; ctx->gpr[4] = index; ctx->gpr[5] = row; ctx->gpr[6] = 0;
-    Call(ctx, kAddControl);
+    Call(ctx, MKW_GADDR(8060246C));
 
     // Variant name "UpDownRaceNum" in the frame's scratch area.
     const uint32_t variant = sp + 0x40;
     *ctx = base; ctx->gpr[3] = variant; ctx->gpr[4] = 16; ctx->gpr[5] = strings + at.format;
-    ctx->gpr[6] = Memory::Read32(kind.variants + kind.variantOffset); ctx->cr &= ~(1u << (31 - 6));
-    Call(ctx, kSprintf);
+    ctx->gpr[6] = Memory::Read32(variants + kind.variantOffset); ctx->cr &= ~(1u << (31 - 6));
+    Call(ctx, MKW_GADDR(80011938));
 
     const uint32_t count = uint32_t(LocalVs::MaxRacers());
     *ctx = base;
@@ -173,7 +165,7 @@ uint32_t BuildRow(CpuContext* ctx, uint32_t page, const RacersPage& kind) {
     Memory::Write32(sp + 32, 1); Memory::Write32(sp + 36, 1);
     WriteLabel();
     gLoadingRow = true;
-    Call(ctx, kUpDownLoad);
+    Call(ctx, MKW_GADDR(8063EBDC));
     gLoadingRow = false;
     for (uint32_t k = 0; k < 3; ++k) {
         Memory::Write32(row + kUpDownHandlerFields + k * 4, Memory::Read32(page + kind.upDownHandlers + k * 4));
@@ -183,7 +175,7 @@ uint32_t BuildRow(CpuContext* ctx, uint32_t page, const RacersPage& kind) {
     *ctx = base;
     ctx->gpr[3] = text; ctx->gpr[4] = strings + at.textControl; ctx->gpr[5] = strings + at.value;
     ctx->gpr[6] = strings + at.valueName; ctx->gpr[7] = strings + at.text; ctx->gpr[8] = strings + at.textName;
-    Call(ctx, kTextLoad);
+    Call(ctx, MKW_GADDR(806406B0));
     Memory::Write32(text + kTextHandlerField, Memory::Read32(page + kind.textHandler));
 
     ShiftTree(row, -kRowStep);
@@ -198,12 +190,12 @@ void SetRowValue(CpuContext* ctx, uint32_t textControl, uint32_t option) {
     Memory::Write32(sp, entry.gpr[1]);
     ctx->gpr[1] = sp;
     const uint32_t info = sp + 0x10;
-    ctx->gpr[3] = info; Call(ctx, kTextInfoInit);
+    ctx->gpr[3] = info; Call(ctx, MKW_GADDR(805CD94C));
     Memory::Write32(info, option + 1);
     // The race count's value message reads "Races: N"; this row says "Racers: N" (a runtime label).
     const uint32_t value = CustomMessages::LabelBmg(kRacersValueSlot, "Racers: " + std::to_string(option + 1), kValueBmg);
     ctx->gpr[1] = sp; ctx->gpr[3] = textControl; ctx->gpr[4] = value ? value : kValueBmg; ctx->gpr[5] = info;
-    Call(ctx, kSetMessage);
+    Call(ctx, MKW_GADDR(8063DDB4));
     *ctx = entry;
 }
 
@@ -228,7 +220,6 @@ REGISTER_NATIVE_WRAPPER_AS(0x806284C8, VsSettings_Ctor_806284c8, "VsSettings_Cto
 // The Class row offers Mirror only when the license's completion bit 52 is set (an inlined
 // RKSYS::LicenseCompletion::IsCompleted). With the unlocks setting it is set for the row's build
 // and put back after, so nothing reaches the save.
-constexpr uint32_t kSaveManager = 0x809BD748;  // SaveDataManager instance (current license +0x36)
 constexpr uint32_t kLicenseBase = 0x38, kLicenseSize = 0x93F0, kMirrorWord = 0x9000, kMirrorBit = 1u << 20;
 
 // Sets the Mirror completion bit for its scope (with the unlocks setting) and puts it back after.
@@ -236,7 +227,7 @@ struct MirrorUnlockScope {
     uint32_t word = 0, saved = 0;
     MirrorUnlockScope() {
         if (!LocalVs::UnlocksEnabled()) return;
-        const uint32_t sdm = Memory::Read32(kSaveManager);
+        const uint32_t sdm = Memory::Read32(MKW_GADDR(809BD748));
         const int16_t license = sdm ? int16_t(Memory::Read16(sdm + 0x36)) : -1;
         if (license < 0) return;
         word = sdm + kLicenseBase + uint32_t(license) * kLicenseSize + kMirrorWord;
@@ -325,7 +316,7 @@ constexpr uint32_t kRaceMirrorBmg = 1420;
 constexpr uint32_t kCpuEasyBmg = 3421, kCpuHardBmg = 3423, kCpuOffBmg = 3424;
 constexpr uint32_t kCpuEasyHelpBmg = 3425, kCpuHardHelpBmg = 3427, kCpuOffHelpBmg = 3428;
 uint32_t SectionLocalPlayers() {
-    const uint32_t mgr = Memory::Read32(0x809C1E38);
+    const uint32_t mgr = Memory::Read32(MKW_GADDR(809C1E38));
     const uint32_t section = mgr ? Memory::Read32(mgr + 0x98) : 0;
     return section ? Memory::Read8(section + 0x124 + 3) : 0;
 }

@@ -23,7 +23,6 @@
 #include <cstdint>
 
 namespace {
-constexpr uint32_t kRaceLapsRacedata = 0x809BD728;
 constexpr uint32_t kRaceLapsScenario = 0x20;           // race scenario in Racedata
 constexpr uint32_t kRaceLapsGameMode = 0xB48 + 0x08;   // 0 GP, 1 VS
 constexpr uint32_t kRaceLapsGameType = 0xB48 + 0x0C;   // 0 a race (5: course intro)
@@ -37,7 +36,7 @@ uint32_t RaceLaps_Wanted(uint32_t* race = nullptr) {
     // Base game only: in Retro Rewind (and Item Fever, the same Pulsar loader) a 2-lap race was won
     // in 0:52 against 2:14 for 3 laps, so Pulsar's own lap code disagrees with these hooks.
     if (n <= 0 || RuntimeProduct::IsRetroRewind()) return 0;
-    const uint32_t rd = Memory::Read32(kRaceLapsRacedata);
+    const uint32_t rd = Memory::Read32(MKW_GADDR(809BD728));
     if (rd == 0) return 0;
     const uint32_t scenario = rd + kRaceLapsScenario;
     if (Memory::Read32(scenario + kRaceLapsGameMode) > 1 || Memory::Read32(scenario + kRaceLapsGameType) != 0) return 0;
@@ -115,10 +114,10 @@ REGISTER_NATIVE_WRAPPER_AS(0x80534CCC, RaceLaps_80534ccc, "RaceLaps_80534ccc");
 // Called by the one wrapper of 0x8063CB20 (team_ui.cpp) before the game's function.
 void RaceLaps_ClampLapCounterFrame(CpuContext* ctx) {
     const uint32_t lr = ctx->lr;
-    if (lr == 0x807EF768 || lr == 0x807EF7A0 || lr == 0x807EF8B8) {
+    if (lr == MKW_GADDR(807EF768) || lr == MKW_GADDR(807EF7A0) || lr == MKW_GADDR(807EF8B8)) {
         // 'R': Retro Rewind's RRp_number; 'f': Formula Kart Wii's fap_number (it writes the 'f'
         // over lap_number's 'l' and draws two digits itself, up to its 50 laps).
-        const uint8_t counter = Memory::Read8(0x808A9CC7);
+        const uint8_t counter = Memory::Read8(MKW_GADDR(808A9CC7));
         const bool twoDigit = counter == 'R' || counter == 'f';
         const double most = twoDigit ? 50.0 : 9.0;
         if (ctx->fpr[1].d > most) ctx->fpr[1].d = most;

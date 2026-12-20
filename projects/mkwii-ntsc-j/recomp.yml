@@ -34,6 +34,9 @@ translation:
     - 0x800060A4
   function_map:
     path: projects/mkwii-ntsc-j/MAP.txt
+  # mkw100: PAL site tables are mapped to the project's region by the translator via guest_versions.inc.
+  player_slot_sites: projects/mkwii/mkw100/player-slot-sites.txt
+  array_sites: projects/mkwii/mkw100/array-sites.txt
   allow_unsupported_instructions: false
 
 runtime:

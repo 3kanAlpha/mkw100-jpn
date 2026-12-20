@@ -32,8 +32,6 @@ void HudSpeedometerUpdate(CpuContext* ctx, uint32_t control);  // hud_speedomete
 
 namespace {
 
-constexpr uint32_t kGetPaneByName = 0x805E8368;     // Layout::GetPaneByName(layout, name)
-constexpr uint32_t kSetPaneVisibility = 0x8063E54C; // LayoutUIControl::SetPaneVisibility(control, name, bool)
 constexpr uint32_t kLayout = 0xA8;                  // LayoutUIControl::layout
 constexpr uint32_t kRootPane = 0x170;               // LayoutUIControl::rootPane
 constexpr uint32_t kZIndex = 0x84;                  // UIControl::zIdx
@@ -44,15 +42,14 @@ constexpr uint32_t kTevColours = 0x10;              // Material: GX::ColorS10 te
 constexpr uint32_t kTextColour = 0xDC;              // TextBox: ut::Color color1[2]
 
 // Pane names, the game's own strings.
-constexpr uint32_t kCharaName = 0x808A9F56;         // "chara_name"
-constexpr uint32_t kShadow0 = 0x808A9504;           // "chara_shadow_0_0"
-constexpr uint32_t kShadow1 = 0x808A9515;           // "chara_shadow_0_1"
+constexpr uint32_t kCharaNamePal = 0x808A9F56;      // "chara_name"
+constexpr uint32_t kShadow0Pal = 0x808A9504;        // "chara_shadow_0_0"
+constexpr uint32_t kShadow1Pal = 0x808A9515;        // "chara_shadow_0_1"
 
 // Pane names the game's own strings do not have, in the fixed runtime table span.
 constexpr uint32_t kTeamColourPane = ArrayOverflow::kMenuText + 0x2000;  // "team_color_c"
 constexpr uint32_t kSelectBasePane = kTeamColourPane + 0x20;             // "select_base"
 constexpr uint32_t kPaneFlag = 0xBB;                                     // Pane::flag, bit 0 visible
-constexpr uint32_t kRacedata = 0x809BD728;
 constexpr uint32_t kRaceScenarioPlayers = 0x28;                          // Racedata + 0x20 + 8
 constexpr uint32_t kPlayerType = 0x10;                                   // 0 = real local
 
@@ -104,9 +101,9 @@ void Teams::TintResultRow(CpuContext* ctx, uint32_t control, uint32_t player) {
         WriteName(kSelectBasePane, "select_base");
     }
     const CpuContext saved = *ctx;
-    const uint32_t rd = Memory::Read32(kRacedata);
+    const uint32_t rd = Memory::Read32(MKW_GADDR(809BD728));
     const bool local = Memory::Read32(rd + MKW100_PlayerSlotOffset(player) + kRaceScenarioPlayers + kPlayerType) == 0;
-    const uint32_t pane = TeamUiCall(ctx, saved, kGetPaneByName, control + kLayout, local ? kSelectBasePane : kTeamColourPane);
+    const uint32_t pane = TeamUiCall(ctx, saved, MKW_GADDR(805E8368), control + kLayout, local ? kSelectBasePane : kTeamColourPane);
     if (TeamUiInRam(pane)) {
         Memory::Write8(pane + kPaneAlpha, local ? 255 : 200);
         Memory::Write8(pane + kPaneFlag, Memory::Read8(pane + kPaneFlag) | 1);
@@ -128,7 +125,6 @@ constexpr uint32_t kPlayerBarPane = kAwardNames;                     // "p_color
 constexpr uint32_t kPlayerBarNull = kAwardNames + 0x10;              // "p_color_null"
 constexpr uint32_t kGoldPane = kAwardNames + 0x20;                   // "gold_parts"
 constexpr uint32_t kAwardTeamPane = kAwardNames + 0x30;              // "team_color_c"
-constexpr uint32_t kGetAnimationGroup = 0x8063C820;                  // (animator, index)
 constexpr uint32_t kAnimator = 0x98;                                 // LayoutUIControl: its animation groups
 constexpr uint32_t kGroupActive = 0x35;
 constexpr uint32_t kGroupCurrent = 0x38;    // AnimationGroup: s32 current animation, -1 none
@@ -164,7 +160,7 @@ void TeamUiPaintAwardRow(CpuContext* ctx, uint32_t control, uint32_t colour, boo
     }
     const CpuContext saved = *ctx;
     for (uint32_t group = 1; group <= 4; ++group) {
-        const uint32_t g = TeamUiCall(ctx, saved, kGetAnimationGroup, control + kAnimator, group);
+        const uint32_t g = TeamUiCall(ctx, saved, MKW_GADDR(8063C820), control + kAnimator, group);
         if (!TeamUiInRam(g)) continue;
         // Unbind the group's current animation from its layouts, as AnimationGroup::
         // PlayAnimationAtFrame (0x8063C91C) does before it binds another: a bound animation is
@@ -184,7 +180,7 @@ void TeamUiPaintAwardRow(CpuContext* ctx, uint32_t control, uint32_t colour, boo
         Memory::Write8(g + kGroupActive, 0);
     }
     const Teams::Colour& c = Teams::ColourByIndex(colour);
-    const auto pane = [&](uint32_t name) { return TeamUiCall(ctx, saved, kGetPaneByName, control + kLayout, name); };
+    const auto pane = [&](uint32_t name) { return TeamUiCall(ctx, saved, MKW_GADDR(805E8368), control + kLayout, name); };
     const auto show = [&](uint32_t p, bool on, uint32_t alpha) {
         if (!TeamUiInRam(p)) return;
         Memory::Write8(p + kPaneFlag, uint8_t(on ? (Memory::Read8(p + kPaneFlag) | 1u) : (Memory::Read8(p + kPaneFlag) & 0xFEu)));
@@ -214,7 +210,7 @@ extern "C" void TeamUi_BalloonUpdateInfo_807f0044(CpuContext* ctx) {
     if (team >= Teams::kMaxTeams) return;
     const Teams::Colour& c = Teams::ColourOf(team);
     const CpuContext saved = *ctx;
-    const uint32_t name = TeamUiCall(ctx, saved, kGetPaneByName, balloon + kLayout, kCharaName);
+    const uint32_t name = TeamUiCall(ctx, saved, MKW_GADDR(805E8368), balloon + kLayout, GuestRegion::Translate(kCharaNamePal));
     if (TeamUiInRam(name)) {
         Memory::Write8(name + kTextColour + 0, c.r);  // color1[0], top
         Memory::Write8(name + kTextColour + 1, c.g);
@@ -279,8 +275,8 @@ extern "C" void TeamUi_MapCharacterUpdate_807eb250(CpuContext* ctx) {
     if (!local) return;
     const Teams::Colour& c = Teams::ColourOf(team);
     const CpuContext saved = *ctx;
-    TeamUiCall(ctx, saved, kSetPaneVisibility, marker, kShadow0, 1);
-    TeamUiCall(ctx, saved, kSetPaneVisibility, marker, kShadow1, 1);
+    TeamUiCall(ctx, saved, MKW_GADDR(8063E54C), marker, GuestRegion::Translate(kShadow0Pal), 1);
+    TeamUiCall(ctx, saved, MKW_GADDR(8063E54C), marker, GuestRegion::Translate(kShadow1Pal), 1);
     for (uint32_t i = 0; i < 3; ++i) {
         const uint32_t pane = Memory::Read32(marker + kMapChara + 4 * i);
         if (!TeamUiInRam(pane)) continue;
@@ -301,8 +297,8 @@ REGISTER_NATIVE_WRAPPER_AS(0x807EB250, TeamUi_MapCharacterUpdate_807eb250, "Team
 // CalcSkipAnimation, same call sites).
 extern "C" void TeamUi_PlayAnimation_8063c91c(CpuContext* ctx) {
     const uint32_t lr = ctx->lr;
-    const bool load = lr == 0x807F4F78 || lr == 0x807F4F90;               // CtrlRaceResult::Load
-    const bool fill = lr == 0x807F631C || lr == 0x807F63A8 || lr == 0x807F6414;  // CtrlRaceResult::Fill
+    const bool load = lr == MKW_GADDR(807F4F78) || lr == MKW_GADDR(807F4F90);               // CtrlRaceResult::Load
+    const bool fill = lr == MKW_GADDR(807F631C) || lr == MKW_GADDR(807F63A8) || lr == MKW_GADDR(807F6414);  // CtrlRaceResult::Fill
     if ((load || fill) && Teams::Active()) {
         Memory::Write8(ctx->gpr[3] + 0x35, 0);  // isActive = false (Load may run before teams are dealt)
         return;
@@ -326,9 +322,7 @@ constexpr uint32_t kConfirmRows = 0x178;     // six row controls
 constexpr uint32_t kConfirmRowStride = 0x174;
 constexpr uint32_t kConfirmRowCount = 6;
 constexpr uint32_t kConfirmRowHidden = 0x80; // row: isHidden (InitSelf: 1, then 0 per filled row)
-constexpr uint32_t kConfirmVtable = 0x808D37D8;
-constexpr uint32_t kSetMessage = 0x8063DCBC; // LayoutUIControl::SetMessage(control, pane, bmg, args)
-constexpr uint32_t kGetControllerHolder = 0x805EEE0C;  // ManipulatorManager::GetControllerHolder(0)
+constexpr uint32_t kConfirmVtablePal = 0x808D37D8;
 constexpr uint32_t kMenuFlags = 0xC10 + 0xB70;    // menu scenario settings modeFlags (bit 2 teams)
 constexpr uint32_t kMenuGameMode = 0xC10 + 0xB50; // menu scenario settings gameMode (1 VS)
 constexpr uint32_t kScreenNames = ArrayOverflow::kMenuText + 0x2040;  // pane name strings
@@ -393,7 +387,7 @@ void TeamUiBattleChange(uint32_t setting, int step) {
 }
 
 TeamScreen TeamUiScreenKind() {
-    const uint32_t rd = Memory::Read32(kRacedata);
+    const uint32_t rd = Memory::Read32(MKW_GADDR(809BD728));
     const int racers = LocalVs::DesiredCount();
     if (rd == 0 || racers <= 12 || (Memory::Read32(rd + kMenuFlags) & 2) == 0) return TeamScreen::kNone;
     const uint32_t mode = Memory::Read32(rd + kMenuGameMode);
@@ -418,14 +412,14 @@ uint32_t TeamUiRow(uint32_t column, uint32_t k) { return column + kConfirmRows +
 
 void TeamUiSetRow(CpuContext* ctx, const CpuContext& saved, uint32_t row, uint32_t bmg, const Teams::Colour& colour) {
     Memory::Write8(row + kConfirmRowHidden, 0);
-    for (uint32_t pane : {kIconPane, kIconShadowPane, kRedPane, kBluePane}) TeamUiCall(ctx, saved, kSetPaneVisibility, row, pane, 0);
+    for (uint32_t pane : {kIconPane, kIconShadowPane, kRedPane, kBluePane}) TeamUiCall(ctx, saved, MKW_GADDR(8063E54C), row, pane, 0);
     *ctx = saved;
     ctx->gpr[3] = row;
     ctx->gpr[4] = kMiiNamePane;
     ctx->gpr[5] = bmg;
     ctx->gpr[6] = 0;  // no message arguments
-    InvokeIndirectCpu(kSetMessage, ctx);
-    const uint32_t text = TeamUiCall(ctx, saved, kGetPaneByName, row + kLayout, kMiiNamePane);
+    InvokeIndirectCpu(MKW_GADDR(8063DCBC), ctx);
+    const uint32_t text = TeamUiCall(ctx, saved, MKW_GADDR(805E8368), row + kLayout, kMiiNamePane);
     if (TeamUiInRam(text)) TeamUiTextColour(ctx, saved, text, colour);
 }
 
@@ -619,10 +613,10 @@ extern "C" void TeamUi_ControlUpdate_8063db00(CpuContext* ctx) {
         *ctx = before;
         break;
     }
-    if (control == 0 || control != gScreenColumn[0] || Memory::Read32(control) != kConfirmVtable) return;
+    if (control == 0 || control != gScreenColumn[0] || Memory::Read32(control) != GuestRegion::Translate(kConfirmVtablePal)) return;
     if (!TeamUiScreenActive()) return;
     const CpuContext saved = *ctx;
-    const uint32_t holder = TeamUiCall(ctx, saved, kGetControllerHolder, 0);
+    const uint32_t holder = TeamUiCall(ctx, saved, MKW_GADDR(805EEE0C), 0);
     *ctx = saved;
     if (!TeamUiInRam(holder)) return;
     const uint32_t now = Memory::Read16(holder + 0x5C), before = Memory::Read16(holder + 0x90);  // UIState actions
@@ -640,7 +634,7 @@ extern "C" void TeamUi_ControlUpdate_8063db00(CpuContext* ctx) {
     const bool padColours = humans > 1 && gScreenPick == kSettingColour;
     if (padColours) {
         for (uint32_t p = 0; p < humans && p < 4; ++p) {
-            const uint32_t pad = TeamUiCall(ctx, saved, kGetControllerHolder, p);
+            const uint32_t pad = TeamUiCall(ctx, saved, MKW_GADDR(805EEE0C), p);
             *ctx = saved;
             if (!TeamUiInRam(pad)) continue;
             const uint32_t pn = Memory::Read16(pad + 0x5C), pb = Memory::Read16(pad + 0x90);
@@ -691,7 +685,7 @@ constexpr uint32_t kPageVsTeamsView = 0x74;
 namespace {
 uint32_t AnyVehiclePage(uint32_t page) {
     if (page != 0x76) return page;
-    const uint32_t mgr = Memory::Read32(0x809C1E38);
+    const uint32_t mgr = Memory::Read32(MKW_GADDR(809C1E38));
     const uint32_t section = TeamUiInRam(mgr) ? Memory::Read32(mgr) : 0;
     if (!TeamUiInRam(section)) return page;
     const auto built = [&](uint32_t id) { return Memory::Read32(section + 8 + id * 4) != 0; };
@@ -724,7 +718,6 @@ namespace {
 constexpr uint32_t kResultTeamOf = 0x1EC;      // CtrlRaceResultTeam: u32 team
 constexpr uint32_t kResultTeamTotal = 0xB74;   // u32, the team's score sum
 constexpr uint32_t kResultTeamRows = 6;
-constexpr uint32_t kRaceinfo = 0x809BD730;     // Raceinfo*: players at +0xC
 constexpr uint32_t kRacedataTeam = 0xCC;       // race scenario player: u32 team
 constexpr uint32_t kBattleScore = 0x22;        // RaceinfoPlayer: u16 battle score
 constexpr uint32_t kHiddenTeam = 0x7F;
@@ -732,9 +725,9 @@ constexpr uint32_t kHiddenTeam = 0x7F;
 
 extern "C" void TeamUi_ResultTeamInit_807f69e4(CpuContext* ctx) {
     const uint32_t control = ctx->gpr[3];
-    const uint32_t rd = Memory::Read32(kRacedata);
+    const uint32_t rd = Memory::Read32(MKW_GADDR(809BD728));
     const uint32_t racers = rd == 0 ? 0 : Memory::Read8(rd + 0x24);
-    const uint32_t info = Memory::Read32(kRaceinfo);
+    const uint32_t info = Memory::Read32(MKW_GADDR(809BD730));
     if (racers <= 12 || info == 0) {
         MKW_GUEST_NEXT(807F69E4)(ctx);
         return;

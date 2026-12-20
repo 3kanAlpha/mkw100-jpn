@@ -35,7 +35,6 @@
 namespace {
 
 constexpr uint32_t kGridKarts = 12;
-constexpr uint32_t kGridCalcCoordinates = 0x80514B24;
 constexpr uint32_t kGridFrontRank = 1;     // column -10, row 0 of the 12-kart grid
 constexpr uint32_t kGridThirdRowRank = 7;  // column -10, row 2
 constexpr uint32_t kGridColumns = 6;       // columns -10 -6 -2 2 6 10
@@ -48,7 +47,6 @@ constexpr uint32_t kGridMaxRows = 24;
 constexpr float kGridMargin = 300.0f;
 
 // KMP (Pulsar KMP/KMPManager.hpp, KMP/CKPT.hpp)
-constexpr uint32_t kKmpManager = 0x809BD6E8;  // KMP::Manager::sInstance
 constexpr uint32_t kKmpCkptSection = 0x20;    // Section<CKPT>*: Holder** at +0, u16 count at +4
 constexpr uint32_t kKtptRotation = 0xC;       // KTPT: Vec3 position, Vec3 rotation (degrees)
 constexpr uint32_t kCkptRight = 0x8;          // CKPT: Vec2 left (x, z), Vec2 right
@@ -119,7 +117,7 @@ bool PlaceRoadGrid(uint32_t ktpt, uint32_t rank, uint32_t position, uint32_t rot
     const uint32_t lanes = std::clamp(uint32_t(span / kGridLaneSpacing + 0.5f) + 1, kGridMinLanes, kGridMaxLanes);
     const float spacing = std::max(span, kGridLaneSpacing * (kGridMinLanes - 1)) / float(lanes - 1);
     const uint32_t row = (rank - 1) / lanes;
-    const uint32_t manager = Memory::Read32(kKmpManager);
+    const uint32_t manager = Memory::Read32(MKW_GADDR(809BD6E8));
     const uint32_t section = manager ? Memory::Read32(manager + 0x10) : 0;
     if (!section) return false;
     const uint32_t count = Memory::Read16(section + 4), holders = Memory::Read32(section);
@@ -181,7 +179,7 @@ bool BlockFits(uint32_t section, const Grid& grid, uint32_t row, int side) {
 
 // Block `block` (1 or more): its row and side among the placements that fit, or straight rows.
 void PlaceBlock(const Grid& grid, uint32_t block, uint32_t& row, int& side) {
-    const uint32_t manager = Memory::Read32(kKmpManager);
+    const uint32_t manager = Memory::Read32(MKW_GADDR(809BD6E8));
     const uint32_t section = manager == 0 ? 0 : Memory::Read32(manager + kKmpCkptSection);
     uint32_t found = 0;
     for (uint32_t r = 0; r < kGridMaxRows; ++r) {
@@ -236,7 +234,7 @@ extern "C" void KTPT_CalcCoordinates_80514b24(CpuContext* ctx) {
         ctx->gpr[4] = out;
         ctx->gpr[5] = 0;
         ctx->gpr[6] = i + 1;
-        InvokeIndirectCpu(kGridCalcCoordinates, ctx);
+        InvokeIndirectCpu(MKW_GADDR(80514B24), ctx);
         grid.slots[i] = ReadVec(out);
     }
     *ctx = after;
