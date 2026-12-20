@@ -196,16 +196,28 @@ void AutoDriver::FillPad(PADStatus& status, uint32_t player) {
         return;
     }
 
+    // DIAG MKW100_AUTO_RACE_CLOCK=N: the item presses and the stuck check count race frames (Raceinfo
+    // +0x20) plus N, not this driver's calls since boot: a netplay test race then comes out the same in
+    // every run (the menus' length shifted every bot's item presses; watcher desync hunting), and N
+    // picks another such race.
+    static const char* raceClockText = std::getenv("MKW100_AUTO_RACE_CLOCK");
+    static const bool raceClock = raceClockText != nullptr;
+    static const uint32_t raceClockOffset = raceClock ? uint32_t(std::strtoul(raceClockText, nullptr, 0)) : 0;
+    const uint32_t clock = raceClock ? Memory::Read32(raceinfo + 0x20) + raceClockOffset : g_frame;
+    if (raceClock && clock < g_lastProgressFrame) {  // a new race
+        g_lastProgressFrame = clock;
+        g_reverseUntil = 0;
+    }
     const uint32_t checkpoint = Memory::Read16(player0 + kRaceinfoPlayerCheckpoint);
     float x = 0, z = 0, fx = 0, fz = 1, tx = 0, tz = 0;
     float steer = 0.0f;
     const bool posed = KartPose(kart, x, z, fx, fz);
-    if (posed && g_frame - g_lastProgressFrame >= kStuckFrames) {
+    if (posed && clock - g_lastProgressFrame >= kStuckFrames) {
         const float mx = x - g_stuckX, mz = z - g_stuckZ;
-        if (mx * mx + mz * mz < kStuckDistance * kStuckDistance && g_reverseUntil < g_frame) {
-            g_reverseUntil = g_frame + kReverseFrames;
+        if (mx * mx + mz * mz < kStuckDistance * kStuckDistance && g_reverseUntil < clock) {
+            g_reverseUntil = clock + kReverseFrames;
         }
-        g_stuckX = x; g_stuckZ = z; g_lastProgressFrame = g_frame;
+        g_stuckX = x; g_stuckZ = z; g_lastProgressFrame = clock;
     }
     if (posed && (CheckpointTarget(checkpoint, kLookAhead, tx, tz) || RouteTarget(x, z, kRouteAhead, tx, tz))) {
         const float dx = tx - x, dz = tz - z;
@@ -218,19 +230,19 @@ void AutoDriver::FillPad(PADStatus& status, uint32_t player) {
             steer = SteerSign() * std::atan2(cross, dot) * 2.0f;  // full lock at ~30 degrees
         }
     }
-    const bool reversing = g_frame < g_reverseUntil;
+    const bool reversing = clock < g_reverseUntil;
     if (reversing) {
         steer = -steer;
     }
     steer = std::clamp(steer, -1.0f, 1.0f);
     status.stickX = static_cast<s8>(std::lround(steer * 100.0f));
     status.button = reversing ? PAD_BUTTON_B : PAD_BUTTON_A;
-    if (!reversing && g_frame % kItemPeriod < 2) {
+    if (!reversing && clock % kItemPeriod < 2) {
         status.button |= PAD_TRIGGER_L;
         status.triggerL = 255;
     }
     if (g_frame % 600 == 0) {
-        RT_LOGF("race-auto", "frame %u checkpoint %u pos (%.0f, %.0f) target (%.0f, %.0f) steer %d%s\n", g_frame,
-                checkpoint, x, z, tx, tz, int(status.stickX), reversing ? " reversing" : "");
+        RT_LOGF("race-auto", "frame %u (race frame %u) checkpoint %u pos (%.0f, %.0f) target (%.0f, %.0f) steer %d%s\n", g_frame,
+                Memory::Read32(raceinfo + 0x20), checkpoint, x, z, tx, tz, int(status.stickX), reversing ? " reversing" : "");
     }
 }

@@ -135,6 +135,9 @@ constexpr uint32_t kRouteHold = 0xFFFFFFFF;  // RouteSection: skip this SetNextS
 bool TakeHeldSceneChange();
 // A race of the in-game room runs: the race oracle reports it but the game goes on after it.
 bool MenuRace();
+// DIAG MKW100_TEST_WATCH_FAST=FROM:TO: an offline test race runs race frames FROM to TO the way a
+// watcher catches up (half rate, VI turbo unless --lockstep, silent). Called every race scene update.
+void TestWatchFast(CpuContext* ctx, uint32_t raceFrame);
 // Worldwide (the online pages' room): its races score VR, not the series' points (local_vs.cpp's
 // UpdatePoints). RacerVr: a racer's VR before the race (a human's from its license, through the
 // host's Start; 5000 for a CPU). SetOwnVr: this game's human's VR after it (MKW100's VR file, the

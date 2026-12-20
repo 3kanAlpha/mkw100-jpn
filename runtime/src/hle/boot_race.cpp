@@ -147,6 +147,13 @@ uint32_t RaceSection() {
         return value ? int(std::strtoul(value, nullptr, 0)) : -1;
     }();
     if (watchSection != 0 && Netplay::Watching()) return watchSection > 0 ? uint32_t(watchSection) : g_battle ? 0x6Eu : 0x6Au;
+    // DIAG MKW100_TEST_RACE_SECTION=N: an offline test race runs in section N (0x6A: a watcher's live
+    // view; with MKW100_TEST_LIVE_CAMERAS=1 for its cameras).
+    static const uint32_t testSection = [] {
+        const char* value = std::getenv("MKW100_TEST_RACE_SECTION");
+        return value ? uint32_t(std::strtoul(value, nullptr, 0)) : 0u;
+    }();
+    if (testSection != 0 && !Netplay::Active()) return testSection;
     // Netplay's own view: one screen, whatever the number of humans (see InitScreens below).
     const uint32_t extra = Netplay::OwnView() ? 0 : std::min<uint32_t>(g_locals, 4) - 1;
     return g_battle ? kSectionP1Battle + extra : g_gp ? kSectionP1Gp : g_teams ? kSectionP1TeamVs + extra : kSectionP1Vs + extra;

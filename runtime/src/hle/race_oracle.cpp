@@ -293,6 +293,27 @@ extern "C" void Raceinfo_Update_805331b4(CpuContext* ctx) {
             std::fflush(stderr);
         }
     }
+    // How many race scene updates came before the countdown (stage 0: the course's intro). Course
+    // objects already run then, so every game of a netplay race needs the same count (watcher desync
+    // hunting: a watcher's live view section against the racers' VS one).
+    {
+        static uint32_t introScene = 0, introUpdates = 0;
+        static bool introLogged = false;
+        const uint32_t introStage = Memory::Read32(raceinfo + kRaceinfoStage);
+        if (raceinfo != introScene || (introLogged && introStage == 0)) {
+            introScene = raceinfo;
+            introUpdates = 0;
+            introLogged = false;
+        }
+        if (introStage == 0) {
+            ++introUpdates;
+        } else if (!introLogged) {
+            introLogged = true;
+            RT_LOGF("race-oracle", "intro: %u race scene updates before the countdown (now stage %u, race frame %u)\n", introUpdates,
+                    introStage, Memory::Read32(raceinfo + kRaceinfoFrames));
+        }
+    }
+    Netplay::TestWatchFast(ctx, Memory::Read32(raceinfo + kRaceinfoFrames));
     LocalVs::TestItems(ctx, raceinfo);
     ItemFever::RaceFrame(ctx, raceinfo);
     InsaneKart::RaceFrame(raceinfo);

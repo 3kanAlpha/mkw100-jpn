@@ -680,7 +680,7 @@ friend room's page) until the race was over. Now it watches the race:
   that file 5 s into your first race, then joins). Headless the same with f3 `-JoinFile`: joinlate-b
   (24 racers, 60 s races, GP of 2): bot2 came at race frame 575, caught up at 1758 (119 frames/s),
   cover, raced races 2-4 as slot 2 (3 races agree); the host went results, vote, as always.
-  Open: **watcher desyncs**. The relay's check of a watcher's race found it off the racers' in
+  **Watcher desyncs** (fixed 20.12.2026, below). The relay's check of a watcher's race found it off the racers' in
   live-m (frame 6720), join-cover-b (2040, before it caught up or switched racers) and joinlate-b
   (2400); other watch runs agreed at every check. Only the watcher's view of that race (and its
   results) are wrong; its next race starts from the host's Start and agreed every time.
@@ -693,11 +693,36 @@ friend room's page) until the race was over. Now it watches the race:
   `--race-cpu --headless --lockstep`) at full rate and at forced half rate had the same trajectory
   at every 600 frames to 4200, and the same result. Two watchers of one race (f3
   `-FullRateWatcher`: g3 joins with g2, `MKW100_NETPLAY_TEST_WATCH_FULL_RATE=1` draws every frame
-  while catching up) agreed with the racers in watch2-b (that race had no such hit). Suspect next:
-  the live view's cameras (an object that moves or collides by what a camera sees; the 59 ClipInfo
-  callers left alone on 08.12 were swept with the karts' own cameras, not the live view's). Test:
-  f3 `-FullRateWatcher -G3Env MKW100_NETPLAY_WATCH_CAMERA=0` on hazard courses until one watcher
-  of a race desyncs and the other does not.
+  while catching up) agreed with the racers in watch2-b (that race had no such hit).
+  **Fixed (20.12.2026): the Bullet Bill read past a 12-entry table.** The same race in every run:
+  `MKW100_AUTO_RACE_CLOCK=N` (auto_driver.cpp; each test game's own, f3 `-G0Env`/`-G1Env`) times
+  the bots' item presses and stuck checks by race frame + N instead of the driver's calls since
+  boot, which the menus' length shifted. With course-1b's phases (171 on the host, 68 on the other
+  racer) rep-1b-b and rep-1b-c ran course-1b's race again frame for frame, "DESYNC at race frame
+  2280" with the same hashes each time. In rep-1b-b g2 watched in the live view and g3 with the
+  usual camera (`MKW100_NETPLAY_WATCH_CAMERA=0`): g3 matched the racers at every frame, g2 parted at
+  racer 8. `MKW100_NETPLAY_TEST_KART=R:FROM:TO` (per race frame and racer: input, a hash of each
+  kart part, the item, raw words with `MKW100_NETPLAY_TEST_KART_RAW=K:N[@W],...`; race frame =
+  trace frame + 239) showed every gameplay part of racer 8 change at once at race frame 2174, its
+  input the same as the racers'. Racer 8 had fired a Bullet Bill at 1922 from rank 22; on the
+  racers' games it ended at 2174 at rank 11, on both live view watchers it ran on at full speed to
+  rank 3. Kart::Killer::Activate (0x8059B7B8) sets the rank the bullet runs to (Killer +0x14; after
+  180 frames it ends at that rank or better, after 480 anyway): the racer's rank less an entry of a
+  12-entry s16 table by kart count (StaticR rodata 0x80891FB0: 1, 1, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5,
+  about half the field), which it copies to its stack frame and indexes with the kart count less 1.
+  Past 12 karts that reads the stack past the copy, whatever earlier code left there, and the live
+  view runs other camera code before. Now in netplay races past 12 karts a wrapper
+  (`Netplay_KillerActivate_8059b7b8`) sets that rank from the table's own pattern, (karts - 1) / 2
+  places (11 of 24), the same on every game; the log says "racer N's Bullet Bill at race frame F
+  runs from rank A to rank B (the game's read past its 12-kart table: rank C)". fix-1b-a (rep-1b-c
+  again with the fix): racer 8's read gave rank 5342 and 5502 on the two racers (both past its
+  rank, so the bullet ended after its 180 frames on both, which is why the racers agreed) and rank
+  1 on both watchers; all four now ran it to rank 11. The watchers agreed with the racers at every
+  check to the end (race frame 3600), the four traces were the same in all 8688 racer-frames, and
+  race 2 ran with all four games (4 races agree). fix-19-a (0x19, 90 s races, the bots' own item
+  timing, two watchers): six Bullet Bills, the same on all four games, the watchers agreed at every
+  check, the traces were the same in all 27495 racer-frames, and race 2 ran with all four. Offline
+  races past 12 karts still take whatever the stack holds there.
   **A frozen game no longer holds the room (19.12.2026).** In joinlate-a the host's game left the room
   from its vote page and the room closed for everyone. The PC's controller went to sleep then too,
   but that was not it: netplay reads a missing pad as connected and idle (`Netplay::FilterPads`), the

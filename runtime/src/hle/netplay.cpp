@@ -2037,13 +2037,14 @@ static bool NetplayClipForced(uint32_t lr) {
 extern "C" void Netplay_ObjectGetClipInfo_8067da54(CpuContext* ctx) {
     const uint32_t lr = uint32_t(ctx->lr);
     MKW_GUEST_NEXT(8067DA54)(ctx);
-    if (!g_netplayRequested) return;
     // Test switch MKW100_NETPLAY_TEST_CLIP: "log" logs each caller once, "all" also forces every
-    // caller's answer, "LR,LR,..." (hex) forces those callers'.
+    // caller's answer, "LR,LR,..." (hex) forces those callers'. In an offline test race too (with the
+    // netplay callers above forced as well).
     static const std::string testClip = [] {
         const char* text = std::getenv("MKW100_NETPLAY_TEST_CLIP");
         return std::string(text ? text : "");
     }();
+    if (!g_netplayRequested && (testClip.empty() || !BootRace::Scripted())) return;
     bool force = NetplayClipForced(lr);
     if (!testClip.empty()) {
         static std::set<uint32_t> seen;
@@ -2096,6 +2097,41 @@ extern "C" void Netplay_RandomNext_80555578(CpuContext* ctx) {
 }
 REGISTER_NATIVE_WRAPPER_AS(0x80555578, Netplay_RandomNext_80555578, "Netplay_RandomNext_80555578");
 
+// The Bullet Bill (Kart::Killer::Activate, called by Kart::Movement::ActivateBullet) sets the rank it
+// runs to (Killer +0x14: after 180 frames it ends at that rank or better, after 480 frames anyway): the
+// racer's rank less an entry of a 12-entry s16 table by kart count (0x80891FB0: 1, 1, 1, 1, 2, 2, 3, 3,
+// 4, 4, 5, 5, about half the field), which it copies to its stack frame and indexes with the kart count
+// less 1. Past 12 karts that reads the stack past the copy: whatever earlier code left there. A live
+// view watcher runs other camera code, so its Bullet Bills ran to other ranks than the racers' (rep-1b-b
+// and rep-1b-c: racer 8's, from rank 22, ended at rank 11 at race frame 2174 on the racers' games and
+// ran on to rank 3 on the watchers'; the relay saw the watchers' DESYNC at 2280). In netplay races past
+// 12 karts the entry continues the table, (karts - 1) / 2: every game the same.
+extern "C" void Netplay_KillerActivate_8059b7b8(CpuContext* ctx) {
+    const uint32_t killer = ctx->gpr[3];
+    MKW_GUEST_NEXT(8059B7B8)(ctx);
+    if (!g_netplayRequested || !NetplayGuestRam(killer)) return;
+    const uint32_t manager = Memory::Read32(0x809C18F8);  // Kart::Manager
+    const uint32_t raceinfo = Memory::Read32(0x809BD730);
+    if (!NetplayGuestRam(manager) || !NetplayGuestRam(raceinfo)) return;
+    const uint32_t karts = Memory::Read8(manager + 0x24);
+    if (karts <= 12) return;
+    const uint32_t pointers = Memory::Read32(killer);  // Kart::Link: the kart's pointers
+    const uint32_t settings = NetplayGuestRam(pointers) ? Memory::Read32(pointers) : 0;
+    const uint32_t players = Memory::Read32(raceinfo + 0x0C);
+    if (!NetplayGuestRam(settings) || !NetplayGuestRam(players)) return;
+    const uint32_t racer = Memory::Read8(settings + 0x10);
+    const uint32_t player = Memory::Read32(players + racer * 4);
+    if (!NetplayGuestRam(player)) return;
+    const int32_t rank = Memory::Read8(player + 0x20);
+    const int32_t target = std::max<int32_t>(1, rank - int32_t((karts - 1) / 2));
+    const int32_t game = int16_t(Memory::Read16(killer + 0x14));
+    Memory::Write16(killer + 0x14, uint16_t(target));
+    RT_LOGF("netplay", "racer %u's Bullet Bill at race frame %u runs from rank %d to rank %d (the game's read past its "
+                       "12-kart table: rank %d)\n",
+            racer, Memory::Read32(raceinfo + 0x20), rank, target, game);
+}
+REGISTER_NATIVE_WRAPPER_AS(0x8059B7B8, Netplay_KillerActivate_8059b7b8, "Netplay_KillerActivate_8059b7b8");
+
 void NetplayVotePick(CpuContext* ctx, uint32_t voters);  // netplay_wfc.cpp
 extern "C" void Netplay_RandomNextLimited_805555cc(CpuContext* ctx) {
     const uint32_t self = ctx->gpr[3], limit = ctx->gpr[4], lr = uint32_t(ctx->lr);
@@ -2113,6 +2149,107 @@ extern "C" void Netplay_RandomNextLimited_805555cc(CpuContext* ctx) {
 REGISTER_NATIVE_WRAPPER_AS(0x805555CC, Netplay_RandomNextLimited_805555cc, "Netplay_RandomNextLimited_805555cc");
 
 void NetplayCameraLog(uint32_t frame);  // below, with the camera hooks
+
+// Diagnostic (MKW100_NETPLAY_TEST_KART=R:FROM:TO, R a racer or "all"): in race frames FROM..TO, each
+// such racer's input (its holder's state: a CPU's is the AI's decision) and a hash of the first 0x300
+// bytes of each object its Kart::Pointers' first 25 words point to, words that look like guest pointers
+// left out (heap addresses differ between games): which part of which kart differs first between two
+// games. Then " | item ID COUNT" (its Item::Player's inventory) and, with MKW100_NETPLAY_TEST_KART_RAW,
+// raw words of some of its objects.
+void NetplayKartDump(uint32_t raceinfo, uint32_t frame) {
+    static uint32_t first = 0, last = 0, from = 0, to = 0;
+    static const bool on = [] {
+        const char* text = std::getenv("MKW100_NETPLAY_TEST_KART");
+        if (!text || !text[0]) return false;
+        char* end = nullptr;
+        if (text[0] == 'a') {
+            first = 0;
+            last = UINT32_MAX;
+            end = const_cast<char*>(std::strchr(text, ':'));
+        } else {
+            first = last = uint32_t(std::strtoul(text, &end, 0));
+        }
+        from = end && *end == ':' ? uint32_t(std::strtoul(end + 1, &end, 0)) : 0;
+        to = end && *end == ':' ? uint32_t(std::strtoul(end + 1, &end, 0)) : UINT32_MAX;
+        return true;
+    }();
+    if (!on || !raceinfo || frame < from || frame > to) return;
+    const auto pointerLike = [](uint32_t v) { return (v >= 0x80000000u && v < 0x81800000u) || (v >= 0x90000000u && v < 0x94000000u); };
+    const uint32_t manager = Memory::Read32(0x809C18F8);
+    const uint32_t karts = NetplayGuestRam(manager) ? Memory::Read32(manager + 0x20) : 0;
+    if (!NetplayGuestRam(karts)) return;
+    const uint32_t count = Memory::Read8(manager + 0x24);
+    char text[64];
+    for (uint32_t racer = first; racer <= last && racer < count; ++racer) {
+        std::string line = "[kart] f" + std::to_string(frame) + " r" + std::to_string(racer);
+        if (const uint32_t holder = NetplayHolderOf(raceinfo, racer)) {
+            line += " input ";
+            for (uint32_t i = 0; i < kNetplayStateBytes; ++i) {
+                std::snprintf(text, sizeof(text), "%02X", unsigned(Memory::Read8(holder + kNetplayHolderState + i)));
+                line += text;
+            }
+        }
+        const uint32_t kart = Memory::Read32(karts + racer * 4);
+        const uint32_t pointers = NetplayGuestRam(kart) ? Memory::Read32(kart) : 0;
+        line += " objects";
+        for (uint32_t w = 0; w < 25 && NetplayGuestRam(pointers); ++w) {  // 24: the Bullet Bill (Kart::Killer)
+            const uint32_t object = Memory::Read32(pointers + w * 4);
+            const uint32_t bytes = w == 24 ? 0x48 : 0x300;  // the Bullet Bill's known fields only
+            uint32_t hash = 2166136261u;
+            if (NetplayGuestRam(object) && NetplayGuestRam(object + bytes - 4)) {
+                for (uint32_t o = 0; o < bytes; o += 4) {
+                    const uint32_t v = Memory::Read32(object + o);
+                    if (!pointerLike(v)) hash = (hash ^ v) * 16777619u;
+                }
+            } else {
+                hash = 0;
+            }
+            std::snprintf(text, sizeof(text), " %08X", hash);
+            line += text;
+        }
+        const uint32_t items = Memory::Read32(0x809C3618);  // Item::Manager::sInstance
+        if (NetplayGuestRam(items) && racer < Memory::Read8(items + 0x10)) {
+            const uint32_t inventory = Memory::Read32(items + 0x14) + racer * 0x248 + 0x88;  // Item::Player +0x88
+            if (NetplayGuestRam(inventory)) {
+                std::snprintf(text, sizeof(text), " | item %X %u", Memory::Read32(inventory + 4), Memory::Read32(inventory + 8));
+                line += text;
+            }
+        }
+        // MKW100_NETPLAY_TEST_KART_RAW=K:N[@W][,K:N[@W]...]: N words of object K from word W on (K 24 is
+        // the Bullet Bill, Kart::Killer), one " | raw K@W" group each.
+        struct RawPart { uint32_t object, words, start; };
+        static std::vector<RawPart> rawParts = [] {
+            std::vector<RawPart> parts;
+            const char* value = std::getenv("MKW100_NETPLAY_TEST_KART_RAW");
+            for (const char* p = value; p && *p;) {
+                char* end = nullptr;
+                RawPart part{uint32_t(std::strtoul(p, &end, 0)), 16, 0};
+                if (end && *end == ':') part.words = std::min<uint32_t>(uint32_t(std::strtoul(end + 1, &end, 0)), 0x100);
+                if (end && *end == '@') part.start = uint32_t(std::strtoul(end + 1, &end, 0));
+                if (part.object < 25) parts.push_back(part);
+                p = end && *end == ',' ? end + 1 : nullptr;
+            }
+            return parts;
+        }();
+        for (const RawPart& part : rawParts) {
+            if (!NetplayGuestRam(pointers)) break;
+            const uint32_t object = Memory::Read32(pointers + part.object * 4);
+            std::snprintf(text, sizeof(text), " | raw %u@%u", part.object, part.start);
+            line += text;
+            for (uint32_t w = part.start; w < part.start + part.words && NetplayGuestRam(object + w * 4); ++w) {
+                std::snprintf(text, sizeof(text), " %08X", Memory::Read32(object + w * 4));
+                line += text;
+            }
+        }
+        std::fprintf(stderr, "%s\n", line.c_str());
+    }
+    // The race camera manager's live view bytes (+0x24..+0x27: +0x25 live view on, +0x27 the racer it
+    // follows) and its camera count: gameplay code that asks "is this kart the one on screen" reads them.
+    const uint32_t cameras = Memory::Read32(0x809C19B8);
+    if (NetplayGuestRam(cameras))
+        std::fprintf(stderr, "[kart-cam] f%u b24 %08X n %u/%u\n", frame, Memory::Read32(cameras + 0x24), Memory::Read32(cameras + 0x1C),
+                     Memory::Read32(cameras + 0x20));
+}
 
 // Diagnostic (MKW100_NETPLAY_TEST_DUMP=GLOBAL:SIZE:FROM:TO, numbers in hex or decimal): in race
 // frames FROM..TO, every 64-byte block of the object *GLOBAL that changed since the last frame, as
@@ -2374,6 +2511,7 @@ extern "C" void Netplay_InputManagerUpdate_805238f0(CpuContext* ctx) {
         NetplayProbe(ctx, frame);
         NetplayCameraLog(frame);
         NetplayObjectDump();
+        NetplayKartDump(raceinfo, frame);
     }
 }
 REGISTER_NATIVE_WRAPPER_AS(0x805238F0, Netplay_InputManagerUpdate_805238f0, "Netplay_InputManagerUpdate_805238f0");
@@ -2459,6 +2597,10 @@ bool NetplayWatchCameras() {
         const unsigned long section = std::strtoul(value, nullptr, 0);
         return section >= 0x6A && section <= 0x6F;
     }();
+    // DIAG MKW100_TEST_LIVE_CAMERAS=1: an offline test race (--race-cpu) makes the live view's cameras
+    // too, the same race filmed as a watcher films it (watcher desync hunting, deterministic).
+    static const bool test = std::getenv("MKW100_TEST_LIVE_CAMERAS") != nullptr;
+    if (test && !g_netplayRequested && BootRace::Scripted()) return true;
     return g_watching && g_menuRace && liveView && !off;
 }
 
@@ -3476,6 +3618,24 @@ bool Netplay::WfcVoteDone() {
 
 uint32_t Netplay::WfcRoomMembers() {
     return g_wfcRoom && g_room.welcomed ? NetplayMembersInRoom() : 0;
+}
+
+void Netplay::TestWatchFast(CpuContext* ctx, uint32_t raceFrame) {
+    static uint32_t from = UINT32_MAX, to = 0;
+    static const bool on = [] {
+        const char* text = std::getenv("MKW100_TEST_WATCH_FAST");
+        if (!text || !text[0]) return false;
+        from = uint32_t(std::strtoul(text, nullptr, 0));
+        const char* colon = std::strchr(text, ':');
+        to = colon ? uint32_t(std::strtoul(colon + 1, nullptr, 0)) : UINT32_MAX;
+        return true;
+    }();
+    if (!on || g_netplayRequested || !BootRace::Scripted()) return;
+    const bool fast = raceFrame >= from && raceFrame < to;
+    if (fast != g_watchFast) {
+        RT_LOGF("netplay", "watch test: race frame %u: catching up %s\n", raceFrame, fast ? "starts" : "ends");
+        NetplayWatchFast(fast, raceFrame, ctx);
+    }
 }
 
 bool Netplay::MenuRace() {
