@@ -1,139 +1,167 @@
 # MKW100
 
-A fork of the WiiCompiled Mario Kart Wii (PAL) recompiler for big offline races: up to 255 racers. It builds from source on your own PC, from your own game files.
+大規模なオフラインレース（最大 255 人対戦）向けに WiiCompiled（マリオカート Wii 静的リコンパイラ）をフォークしたプロジェクトです。自分のゲームファイルを使い、自分の PC 上でソースコードからビルドして遊びます。
 
-## What it does
+> [!NOTE]
+> このブランチ（`ntsc-j-support`）では、**ベースゲーム（MKW100 本体）が PAL 版（`RMCP01`）に加えて日本版 NTSC-J（`RMCJ01`）ディスクにも対応**しています。入力の `main.dol` / `StaticR.rel` からリージョンを自動判定してビルドします。  
+> ※ Retro Rewind や Item Fever などの追加 Mod ビルドは、現時点では PAL 版（`RMCP01`）のみ対応しています。
 
-- **VS race**: 1 to 255 racers. Set the count in the new **Racers** row on the VS rules page, or in F10 → Local VS.
-- **Team VS**: 2 to 12 teams, chosen by team count, by team size, or with a custom size per colour. Races of more than 12 racers use MKW100's team colours, HUD tinting and team results.
-- **Balloon battle**: past 12 players, with red/blue team sizes and your team picked on the battle team screen.
-- **Grand Prix**: past 12 racers through the award ceremony, with points scaled to the field and a GP rank.
-- **Split screen**: 2 to 4 local players, with CPUs filling the rest of the field (5 to 8 with the [8 Player Splitscreen](#8-player-splitscreen) build).
-- **Laps**: 1 to 99 laps per race (F10 → Local VS → Laps). The lap counter shows up to 9.
-- **200cc** in place of Mirror (the class button reads 200cc), with Pulsar's brake drifting, fast falling and cannon cap. A 200cc Grand Prix has Very Hard CPUs.
-- **Harder CPUs**: the CPU row on the rules page offers Hard, Very Hard and Impossible. F10 → Local VS has a CPU difficulty slider and the speed boost of Very Hard and Impossible (+40 and +80 by default).
-- Position icons 13th to 255th, a speedometer in the race HUD (Pulsar's, as Retro Rewind shows it), instant item boxes, scoring and item-distribution options for big fields, all characters/vehicles/cups unlocked, and optional 30 FPS rendering.
-- **Debug item cycler**: a port of _Ro's code. In a race, hold Y and press D-pad left/right to pick an item. It is off by default.
-- **F10** opens the settings overlay. The Local VS tab holds the options above. They are saved to `UserData/Config.toml` in the play folder.
+## 主な機能
 
-Online play is not supported: the installer turns networking off.
+- **VS レース**：1〜255 人対戦。VS ルール画面に追加された **Racers** 行、または `F10` → **Local VS** から人数を設定できます。
+- **チーム VS**：2〜12 チーム対戦（チーム数指定・1 チームあたりの人数指定・色ごとのカスタム人数指定に対応）。13 人以上のレースでは MKW100 独自のチームカラー、HUD の色分け、チーム結果画面を使用します。
+- **ふうせんバトル（Balloon Battle）**：13 人以上に対応。赤・青チームの人数設定およびバトルチーム画面での自チーム選択が可能です。
+- **グランプリ（Grand Prix）**：13 人以上で表彰式まで対応。参加人数に応じたポイント換算と GP ランク計算を行います。
+- **画面分割（Split screen）**：2〜4 人のローカル対戦に対応し、残りの枠を CPU で埋めます（[8 人画面分割](#8-人画面分割8-player-splitscreen)ビルドでは 5〜8 人まで対応）。
+- **周回数（Laps）**：1 レースあたり 1〜99 周（`F10` → **Local VS** → **Laps**）。HUD の周回数表示は最大 9 まで表示されます。
+- **200cc**：ミラー（Mirror）枠を 200cc に置き換え（クラス選択ボタンの表示が 200cc になります）。Pulsar 準拠のブレーキドリフト、ファストフォール、大砲速度上限に対応しています。200cc グランプリの CPU 強度は「Very Hard」になります。
+- **より強い CPU**：ルール画面の CPU 行で **Hard**・**Very Hard**・**Impossible** を選択可能。`F10` → **Local VS** には CPU 難易度スライダーと、Very Hard / Impossible の速度ブースト設定（デフォルトはそれぞれ +40 / +80）があります。
+- **その他の拡張**：13 位〜255 位の順位アイコン、レース HUD へのスピードメーター表示（Retro Rewind と同じ Pulsar 製のもの）、即復活アイテムボックス、大人数向けのスコア配分・アイテム出現率設定、全キャラクター・マシン・カップの解放、任意の 30 FPS 描画モード（シミュレーションは 60Hz 維持）。
+- **デバッグ用アイテムサイクラー**：_Ro 氏のコードの移植。レース中に Y ボタンを押しながら十字キー左右で任意のアイテムを選択できます（デフォルトはオフ）。
+- **`F10` キー**で設定オーバーレイを開けます。上記の項目は **Local VS** タブにあり、プレイフォルダ内の `UserData/Config.toml` に保存されます。
 
-### Retro Rewind
+オンライン対戦には対応していません（インストーラーによってネットワーク機能は無効化されます）。
 
-The same checkout can also build a Retro Rewind version from your Retro Rewind 6 pack (offline, no Retro WFC). It runs up to **160 racers**. CPUs get varied skins up to racer 100; past that they keep the stock look, because every skin loads a large kart archive and 128 of them don't fit in memory. Retro Rewind's Knockout, Lap Knockout and Royale modes work past 12 racers; Lap Knockout takes a fixed number of knockouts per lap (1 to 25, F10 → Local VS) over up to 50 laps.
+### Retro Rewind（PAL 版のみ対応）
 
-Character skin packs that install into the Retro Rewind folder, such as **Character Expansion** (YouthfulAngelF), need no installer option: install them into your `RetroRewind6` folder as their readme says, then run the installer with that folder. The game log lists how many skins it found per character. The racer fixes are measured on the WheelWizard RetroRewind6 `Code.pul`; with another build they switch themselves off (and the build warns).
+同じチェックアウトから、手元の Retro Rewind 6 パックを使って Retro Rewind 版もビルドできます（オフライン専用、Retro WFC なし）。最大 **160 人対戦**に対応します。CPU のカスタムスキンは 100 人目まで適用され、それ以降は標準の見た目になります（スキンごとに大きなカートアーカイブを読み込むため、128 体分をメモリに収められないためです）。Retro Rewind の Knockout、Lap Knockout、Royale モードも 13 人以上に対応しており、Lap Knockout は最大 50 周・1 周あたりの脱落数 1〜25 人（`F10` → **Local VS**）を指定できます。
 
-## Installing on Windows
+**Character Expansion**（YouthfulAngelF 氏）など Retro Rewind フォルダ内に導入するキャラクタースキンパックは、特別なインストーラーオプションなしで動作します。各パックの説明書通りに `RetroRewind6` フォルダへ導入してから、そのフォルダを指定してインストーラーを実行してください（キャラクターごとに検出されたスキン数はゲームログに出力されます）。大人数向け修正は WheelWizard 配布の RetroRewind6 `Code.pul` を基準に計測されており、別ビルドの `Code.pul` を渡した場合は自動的に無効化されます（ビルド時に警告が表示されます）。
 
-Step by step for a new PC: [INSTALL.md](INSTALL.md).
+## Windows へのインストール手順
 
-You need:
+新しい PC での詳しい手順は [INSTALL.md](INSTALL.md) を参照してください。
 
-1. **WiiCompiled**, installed and run once with the full build kit: the folder with `Base`, `Toolkit`, `BuildWorkspace` (including `Assets` with the clean PAL `main.dol`/`StaticR.rel`, and `Dependencies`) and `GameAssets\DATA`. A copy that only has the executable is not enough.
-2. **A .NET SDK**, 8 or newer (`dotnet --list-sdks` must list one).
-3. **Git**.
-4. For Retro Rewind: a **Retro Rewind 6** folder, meaning the `RetroRewind6` folder that holds `Binaries\Code.pul`. If you let the WiiCompiled installer set up Retro Rewind, it already recorded that folder.
+### 必要なもの
 
-Then clone the repository with its submodule into any folder (spaces in the path are fine):
+1. **WiiCompiled**（フルビルドキット込みで一度インストール・実行済みのもの）：`Base`、`Toolkit`、`BuildWorkspace`（クリーンな **PAL 版 `RMCP01` または日本版 NTSC-J `RMCJ01`** の `main.dol` / `StaticR.rel` を含む `Assets`、および `Dependencies`）、`GameAssets\DATA` が揃っているフォルダが必要です。実行ファイルだけのコピーではビルドできません。
+2. **.NET SDK**（バージョン 8 以降。`dotnet --list-sdks` で 1 つ以上表示されること）。
+3. **Git**。
+4. Retro Rewind を使う場合（PAL 版のみ）：`Binaries\Code.pul` を含む **Retro Rewind 6** フォルダ（`RetroRewind6`）。WiiCompiled のインストーラーで Retro Rewind をセットアップ済みであれば、そのパスが自動記録されています。
 
-```
+### ビルドと導入
+
+サブモジュール込みで任意のフォルダへクローンします（パスに空白が含まれていても問題ありません）：
+
+```bash
 git clone --recurse-submodules https://github.com/vinichenzo279-wq/mkw100
 ```
 
-Double-click **Install-MKW100.cmd** in that folder. It asks for your WiiCompiled folder and whether to build Retro Rewind too. Or run it from PowerShell:
+フォルダ内の **Install-MKW100.cmd** をダブルクリックすると、WiiCompiled のインストールフォルダや Retro Rewind を合わせてビルドするかを尋ねられます。PowerShell から直接実行することもできます：
 
 ```powershell
-./Install-MKW100.ps1 -InstallRoot 'D:\Games\WiiCompiled'                        # base game only
-./Install-MKW100.ps1 -InstallRoot 'D:\Games\WiiCompiled' -RetroRewind auto      # plus the recorded Retro Rewind folder
+./Install-MKW100.ps1 -InstallRoot 'D:\Games\WiiCompiled'                        # ベースゲームのみ（PAL / 日本版 NTSC-J 自動判定）
+./Install-MKW100.ps1 -InstallRoot 'D:\Games\WiiCompiled' -RetroRewind auto      # 記録済みの Retro Rewind フォルダもビルド（PAL のみ）
 ./Install-MKW100.ps1 -InstallRoot 'D:\Games\WiiCompiled' -RetroRewind 'D:\RR\RetroRewind6'
 ```
 
-Play with **Play-MKW100.cmd**, or **Play-RetroRewind.cmd** for Retro Rewind. Create a new licence in the game's menus on the first launch.
+プレイするときは **Play-MKW100.cmd**（Retro Rewind の場合は **Play-RetroRewind.cmd**）を実行します。初回起動時はゲーム内メニューで新しいライセンスを作成してください。
 
-The first build takes a while: it translates the game, builds aurora (the graphics layer) with MKW100's patches, then compiles everything. Logs go to `build-logs\`. Later builds are incremental.
+初回ビルドは、ゲームの静的翻訳・MKW100 パッチを適用した Aurora（グラフィック層）のビルド・C++ 全体のコンパイルを行うためしばらく時間がかかります。ビルドログは `build-logs\` に出力されます。2 回目以降は差分ビルドになるため高速です。
 
-### What goes where
+### フォルダ構成
 
-| Folder | Contents |
+| フォルダ / ファイル | 内容 |
 |---|---|
-| `play\` | `WiiCompiled.exe`, the base game, with its own `UserData` (settings, NAND saves, logs) |
-| `play-rr\` | `RetroRewind.exe` with its own `UserData`, plus `RetroRewind6\`, a folder of links to your pack. Retro Rewind's own save lives in `play-rr\riivolution\save`, so your Dolphin or WheelWizard save is left alone. |
-| `play-if\` | `ItemFever.exe` built from Item Fever, with its own `UserData`, `ItemFever\` (links to your pack) and `riivolution\ItemFever.xml` |
-| `play-rr-if\` | Experimental: `RetroRewindItemFever.exe` built from Retro Rewind with Item Fever's items, with its own `UserData`, `RetroRewind6\` (links) and `ItemFeverItems\` (Item Fever's item files, merged from your download) |
-| `play-fkw\` | `FormulaKartWii.exe` built from Formula Kart Wii, with its own `UserData`, `fkw\` (links to your download) and `riivolution\fkw.xml` |
-| `play-ss8\` | `SplitScreen8.exe` built from MKWii 8P Splitscreen, with its own `UserData` and `SplitScreen8\` (links to the pack the build made in the checkout) |
-| `play-ikw\` | `InsaneKartWii.exe` built from Insane Kart Wii, with its own `UserData` and `IKWv3\` (links to your download, its `save\` copied) |
-| `install-options.json` | Your WiiCompiled folder and mod choice, reused on the next run |
+| `play\` | ベースゲームの `WiiCompiled.exe` と専用の `UserData`（設定、NAND セーブ、ログ） |
+| `play-rr\` | `RetroRewind.exe` と専用の `UserData`、およびパックへのリンクを含む `RetroRewind6\`。Retro Rewind のセーブは `play-rr\riivolution\save` に保存されるため、Dolphin や WheelWizard 側のセーブには影響しません。 |
+| `play-if\` | Item Fever からビルドした `ItemFever.exe`、専用 `UserData`、`ItemFever\`（リンク）、`riivolution\ItemFever.xml` |
+| `play-rr-if\` | 実験的機能：Item Fever のアイテムを組み込んだ `RetroRewindItemFever.exe`、専用 `UserData`、`RetroRewind6\`（リンク）、`ItemFeverItems\`（マージ済みアイテムファイル） |
+| `play-fkw\` | Formula Kart Wii からビルドした `FormulaKartWii.exe`、専用 `UserData`、`fkw\`（リンク）、`riivolution\fkw.xml` |
+| `play-ss8\` | MKWii 8P Splitscreen からビルドした `SplitScreen8.exe`、専用 `UserData`、`SplitScreen8\`（ビルド時に生成されたパックへのリンク） |
+| `play-ikw\` | Insane Kart Wii からビルドした `InsaneKartWii.exe`、専用 `UserData`、`IKWv3\`（リンク、`save\` のみコピー） |
+| `install-options.json` | 指定した WiiCompiled フォルダや Mod 選択の記録（次回実行時に再利用されます） |
 
-Your WiiCompiled installation is only read from: the game data and the clean DOL/REL stay there, so keep it where it is. Nothing in it is changed, and your original WiiCompiled saves are not copied.
+元の WiiCompiled インストールフォルダは読み取りのみに使用されます（ゲームデータとクリーンな DOL / REL は元の場所のまま参照するため、削除しないでください）。元のフォルダ内容は変更されず、元の WiiCompiled のセーブデータもコピーされません。
 
-### Updating
+### アップデート方法
 
-Run `git pull` and `git submodule update --init`, then run **Install-MKW100.cmd** again. It remembers your choices, rebuilds what changed and keeps your settings and saves. Once you add Retro Rewind, keep building it in that checkout (the installer does this for you). Switching it off and on again forces a full rebuild. `-NoRetroRewind` turns it off.
+`git pull` と `git submodule update --init` を実行した後、再度 **Install-MKW100.cmd** を実行してください。前回の設定を記憶しており、変更箇所のみ再ビルドされ、設定やセーブデータは保持されます。一度 Retro Rewind を有効にすると次回以降も自動で再ビルドされます。有効・無効を切り替えるとフルリビルドが走ります。無効に戻す場合は `-NoRetroRewind` を指定してください。
+
+---
+
+## 追加 Mod ビルド（PAL 版 `RMCP01` のみ対応）
+
+> [!IMPORTANT]
+> 以下の追加 Mod ビルドはいずれも **PAL 版（`RMCP01`）のゲームファイル向け** です。日本版（`RMCJ01`）のゲームファイルに対して Mod オプションを指定した場合、誤動作を防ぐためビルドスクリプトがエラーで停止します。
 
 ### Item Fever
 
-Instead of Retro Rewind, a checkout can build an **Item Fever 1.1.2** version (offline, PAL): its 21 new items, Item Rain and Loot Party, up to 255 racers. Unzip the Item Fever download anywhere and pass the folder that holds `ItemFever\` and `riivolution\`:
+Retro Rewind の代わりに **Item Fever 1.1.2**（オフライン専用、PAL）をビルドできます。21 種の新アイテム、Item Rain、Loot Party を含め最大 255 人対戦に対応します。Item Fever を解凍し、`ItemFever\` と `riivolution\` を含むフォルダを指定してください：
 
 ```powershell
 ./Install-MKW100.ps1 -InstallRoot 'D:\Games\WiiCompiled' -ItemFever 'D:\Mods\item-fever-112'
 ```
 
-Play with **Play-ItemFever.cmd**. It lives in `play-if\` with its own `UserData`; Item Fever's own save (`ifever.dat`) is made from that NAND's save on the first launch. Both mods build the same mod executable, so one checkout holds the base game plus **one** mod: for both, use a second clone in another folder. Known gaps: Item Fever's own per-racer data is made for 12 racers, and not all of it has been extended yet, so a crash in a big race is possible. The Boo works for every racer, but racers past the 12th can't be robbed by one yet.
+起動は **Play-ItemFever.cmd** です。`play-if\` に専用の `UserData` が作られ、初回起動時に NAND セーブから Item Fever 用のセーブ（`ifever.dat`）が生成されます。すべての Mod は共通の Mod 実行ファイル枠を使うため、1 つのチェックアウトで保持できるのはベースゲーム＋**1 種類の Mod** です（複数同時に持ちたい場合は別フォルダにクローンしてください）。既知の制限：Item Fever 独自のレーサー別データの一部はまだ 12 人前提のままのため、大人数レースでクラッシュする可能性があります。また、テレサ（Boo）は全レーサーで機能しますが、13 人目以降のレーサーからアイテムを奪う処理は未対応です。
 
-### Retro Rewind with Item Fever's items (experimental)
+### Retro Rewind ＋ Item Fever アイテム（実験的機能）
 
-With `-RetroRewind`, `-ItemFeverItems` adds Item Fever's items and their logic to Retro Rewind: its item table, the 21 new items and the four reworked ones, without Item Fever's menus, settings pages or save. Retro Rewind's own item rules (custom item toggles, item modes) are off in this version, Item Fever's settings stay at their defaults, Item Rain and Loot Party are off, and it is offline only (Retro Rewind's check for a modified game is switched off, so it must never go online). Headless races of up to 128 racers and every Item Fever item at 24 racers pass, and the menus lead into a race. See `docs/mkw100/rr-item-fever.md`.
+`-RetroRewind` と併用して `-ItemFeverItems` を指定すると、Item Fever のアイテムテーブル・21 種の新アイテム・4 種の調整済みアイテムとそのロジックを Retro Rewind に統合できます（Item Fever 側のメニュー・設定画面・セーブは含みません）。このビルドでは Retro Rewind 側のカスタムアイテム設定・アイテムモードは無効となり、Item Fever 側の設定はデフォルト固定（Item Rain / Loot Party はオフ）、かつオフライン専用になります（改変チェックを無効化しているためオンラインには絶対に接続しないでください）。128 人レースおよび 24 人での全 Item Fever アイテム動作、メニューからのレース遷移をヘッドレス検証済みです。詳細は `docs/mkw100/rr-item-fever.md` を参照してください。
 
-You need both mods already installed, in folders of your own: Retro Rewind (`-RetroRewind auto` finds WheelWizard's copy) and **Item Fever 1.1.2** (the folder that holds `Binaries`, `Assets` and `Disc`). MKW100 ships nothing from either mod. The installer reads them from those folders and builds the combined version on your PC, with WiiCompiled, like the other builds (about half an hour).
+あらかじめ両方の Mod を手元に用意する必要があります（Retro Rewind は `-RetroRewind auto` で WheelWizard の導入先を自動検出、**Item Fever 1.1.2** は `Binaries`・`Assets`・`Disc` を含むフォルダを指定）。MKW100 リポジトリにはどちらの Mod のファイルも含まれていません。
 
 ```powershell
 ./Install-MKW100.ps1 -InstallRoot 'D:\Games\WiiCompiled' -RetroRewind auto -ItemFeverItems 'D:\Mods\ItemFever-1.1.2\ItemFever'
 ```
 
-Play with **Play-RetroRewindItemFever.cmd**. It lives in `play-rr-if\`, so `play-rr\` keeps the plain Retro Rewind of an earlier install; this checkout's Retro Rewind executable is then the combined one. `-NoItemFeverItems` goes back to plain Retro Rewind.
+起動は **Play-RetroRewindItemFever.cmd** です。`play-rr-if\` に配置されるため、以前の `play-rr\` の通常版 Retro Rewind はそのまま残ります。通常版 Retro Rewind に戻す場合は `-NoItemFeverItems` を指定してください。
 
-Item Fever's licence allows personal, non-commercial play and forbids redistributing it, modified or not, without the author's written permission. What the installer makes (`play-rr-if\`, its executable and its `ItemFeverItems\` folder) contains both mods: keep it for yourself and don't share it. Anyone else needs their own downloads of both mods and runs the installer themselves.
+Item Fever のライセンスは個人・非商用利用のみを許可しており、改変の有無を問わず作者の書面による許可なく再配布することを禁止しています。インストーラーが生成する `play-rr-if\`・実行ファイル・`ItemFeverItems\` には両 Mod のデータが含まれるため、個人利用にとどめ、決して共有しないでください。
 
 ### Formula Kart Wii
 
-A checkout can also build **Formula Kart Wii** (offline, PAL; [source](https://github.com/CLF78/FormulaKartWii)): 50-lap races, its item system and two-digit lap counter, up to 255 racers. FKW is a Riivolution patch, not a Pulsar pack: the build runs its one-time patcher over your download and translates the result (`scripts/mkw100/fkw_to_kamek.py`, so **python** must be on PATH). Unzip the FKW download anywhere and pass the folder that holds `fkw\` and `riivolution\`:
+**Formula Kart Wii**（オフライン専用、PAL、[ソース](https://github.com/CLF78/FormulaKartWii)）のビルドにも対応しています。50 周レース、独自アイテムシステム、2 桁ラップカウンターを含め最大 255 人対戦が可能です。FKW は Pulsar パックではなく Riivolution パッチのため、ビルド時に専用スクリプト（`scripts/mkw100/fkw_to_kamek.py`）で変換して翻訳します（`PATH` に **python** が必要です）。`fkw\` と `riivolution\` を含むフォルダを指定してください：
 
 ```powershell
 ./Install-MKW100.ps1 -InstallRoot 'D:\Games\WiiCompiled' -FormulaKart 'D:\Mods\FKW'
 ```
 
-Play with **Play-FormulaKart.cmd**. It lives in `play-fkw\` with its own `UserData`. Like the other mods it uses the mod executable, so it takes the checkout's one mod slot; `-NoFormulaKart` turns it off. The options FKW reads during races are in F10 → **Formula Kart** and under `[formula_kart]` in `play-fkw\UserData\Config.toml`: `green_shell` (`"blue"`, or `"green"`, `"red"`, `"banana"`, `"fib"`, `"bomb"`, `"feather"`, `"pow"`), `better_items`, `bullet_thunderclouds`, `feather_cut_indicators`, `drift_bikes` (`"default"`, `"outside"`, `"inside"`), `drift_karts` (`"default"`, `"inside"`) and `race_music` (`"normal"`, `"accelerating"`). Its other options stay at its Riivolution defaults, and its online code stays unused. FKW has no licence: build it from your own download, and don't share a built copy.
+起動は **Play-FormulaKart.cmd**（`play-fkw\`）です。無効にするには `-NoFormulaKart` を指定します。レース中に参照される FKW オプションは `F10` → **Formula Kart** および `play-fkw\UserData\Config.toml` の `[formula_kart]` セクション（`green_shell`, `better_items`, `bullet_thunderclouds`, `feather_cut_indicators`, `drift_bikes`, `drift_karts`, `race_music`）で設定できます。その他のオプションは Riivolution のデフォルト値となり、オンラインコードは使用されません。FKW には再配布ライセンスがないため、各自のダウンロードからビルドし、ビルド済みバイナリは共有しないでください。
 
-### 8 Player Splitscreen
+### 8 人画面分割（8 Player Splitscreen）
 
-A checkout can also build **MKWii 8P Splitscreen** by therenow9 ([source](https://github.com/therenow9/mkwii-8p-splitscreen), GPLv3): 5 to 8 local players on one screen (6 or 8 tiles) in VS and Battle, with MKW100's CPUs filling the field past 12: up to 128 racers with 5 to 8 players (eight views of a bigger field overflow the renderer's per-frame buffers), the usual 255 with 1 to 4. It uses the release's "Mario Kart Wii" build (the game plus the 8-player module, no Retro Rewind). Download the release zip (`mkwii-8p-splitscreen-1.2.0.zip`), unzip it anywhere and pass that folder; you don't need to run its setup. The build makes the character pages' extra controls from your own disc files (`scripts/mkw100/ss8_stage_pack.py`, so **python** must be on PATH):
+therenow9 氏による **MKWii 8P Splitscreen**（[ソース](https://github.com/therenow9/mkwii-8p-splitscreen)、GPLv3）のビルドに対応しています。1 画面で 5〜8 人のローカル対戦（6 分割・8 分割）を行い、残りの枠を MKW100 の CPU で埋められます（5〜8 人時はレンダラのフレームバッファ制約により最大 128 人、1〜4 人時は通常通り最大 255 人）。リリース内の「Mario Kart Wii」ビルド（Retro Rewind なしの 8 人モジュール）を使用します。`mkwii-8p-splitscreen-1.2.0.zip` を解凍したフォルダを指定してください（同ツールのセットアップ実行は不要です）。キャラクター選択画面用の追加コントロールはビルド時にディスクファイルから自動生成されます（`scripts/mkw100/ss8_stage_pack.py`、**python** が必要）：
 
 ```powershell
 ./Install-MKW100.ps1 -InstallRoot 'D:\Games\WiiCompiled' -SplitScreen8 'D:\Mods\mkwii-8p-splitscreen-1.2.0'
 ```
 
-Play with **Play-SplitScreen8.cmd**. It lives in `play-ss8\` with its own `UserData`. Players 1-4 are the GameCube rows in F10's controller page; players 5-8 are its "Wii Remote 1-4" rows (shown only in this build), where any gamepad plays as a Wii Remote with a Classic Controller, or a real Wii Remote on that channel. The main menu gets 5 to 8 Players buttons next to the game's own. Like the other mods it takes the checkout's one mod slot; `-NoSplitScreen8` turns it off.
+起動は **Play-SplitScreen8.cmd**（`play-ss8\`）です。プレイヤー 1〜4 は `F10` コントローラー設定の GameCube 行、プレイヤー 5〜8 はこのビルド限定の「Wii Remote 1-4」行（任意のゲームパッドをクラシックコントローラ付き Wii リモコンとして割り当て可能、または実機の Wii リモコンを使用可能）で設定します。メインメニューに 5〜8 人用のボタンが追加されます。無効にするには `-NoSplitScreen8` を指定します。
 
 ### Insane Kart Wii
 
-A checkout can also build **Insane Kart Wii 3.4.1** (offline, PAL): its tracks, characters, items and modes. Extract the IKW download (and its update zips, over it) anywhere and pass the folder that holds `IKWv3\`:
+**Insane Kart Wii 3.4.1**（オフライン専用、PAL）のビルドに対応しています。本体とアップデート zip を上書き展開し、`IKWv3\` を含むフォルダを指定してください：
 
 ```powershell
 ./Install-MKW100.ps1 -InstallRoot 'D:\Games\WiiCompiled' -InsaneKart 'D:\Mods\Insane Kart Wii'
 ```
 
-Play with **Play-InsaneKart.cmd**. It lives in `play-ikw\` with its own `UserData`; `IKWv3\` there links to your download, except `IKWv3\save\` (IKW's own save), which is a copy. It takes the checkout's one mod slot; `-NoInsaneKart` turns it off. The first start asks you to create a licence, as IKW does on a Wii (its save is `UserData\NAND\...\rksys.ikw`). MKW100 is measured on 3.4.1's code; another IKW version needs its addresses measured again (`docs/mkw100/insane-kart.md`) and won't start until then. IKW switches game code on and off while running (its menus, settings and modes); the build compiles every switch it can find in IKW's code with both states, and logs any it couldn't (`insane-kart` lines in `UserData\Logs`). Insane Kart Wii is all rights reserved: build it from your own download, and don't share a built copy. Details: `docs/mkw100/insane-kart.md`.
+起動は **Play-InsaneKart.cmd**（`play-ikw\`）です。無効にするには `-NoInsaneKart` を指定します。初回起動時は Wii 実機と同様にライセンス作成を求められます（セーブ先は `UserData\NAND\...\rksys.ikw`）。MKW100 は 3.4.1 のコードで計測されているため、他バージョンでは再計測が必要となり起動しません（詳細：`docs/mkw100/insane-kart.md`）。Insane Kart Wii は All Rights Reserved のため、各自のダウンロードからビルドし、ビルド済みコピーは共有しないでください。
 
-## Development
+---
 
-Run the installer again after changing source. Registering a new native wrapper needs translations and dispatch to be regenerated, which the build does. Don't commit `Assets`, `generated`, build output, `play*`, `Dependencies`, game files or saves.
+## 開発者向け情報
 
-Most MKW100 code is in `runtime/src/hle` (one file per feature, each with a header comment), `runtime/include/guest_abi`, `projects/mkwii/mkw100` and the translator. Aurora changes are patches in `patches/aurora`, applied to a private copy (`aurora-mkw100\`) at build time. Design notes, access tables and the CPU-race oracle are in `docs/mkw100`. macOS builds use `scripts/mkw100/build.sh` and `build_rr.sh` (see `docs/building-macos.md`).
+ソースコードを変更した後は、再度インストーラーを実行してください。新しいネイティブ関数ラッパーを登録した場合は翻訳とディスパッチ表の再生成が必要ですが、ビルドスクリプトが自動で処理します。`Assets`、`generated`、ビルド成果物、`play*`、`Dependencies`、ゲームファイル、セーブデータはコミットしないでください。
 
-Before sending a change, test menu entry, a full race and the next race at 12 racers and at a big count. Say which racer counts, modes and controllers you tested. Keep 12-racer behaviour unchanged unless the change is about that.
+MKW100 の主要コードは以下にあります：
+- `runtime/src/hle`（機能ごとに 1 ファイル、各先頭に解説コメントあり。ベースゲームのアドレスは `MKW_GADDR` / `GuestRegion::Translate` により PAL / NTSC-J 間でリージョン対応済み）
+- `runtime/include/guest_abi`
+- `projects/mkwii/mkw100` および `projects/mkwii-ntsc-j/recomp.yml`
+- `translator`（`player-slot-sites.txt` / `array-sites.txt` は `GuestAddressTable` を通じてプロジェクトのリージョンへ自動変換されます）
 
-## Attribution
+Aurora への変更は `patches/aurora` にパッチとして保持されており、ビルド時にプライベートコピー（`aurora-mkw100\`）へ自動適用されます。設計メモ・アクセステーブル・CPU レースオラクルは `docs/mkw100` にあります。macOS ビルドには `scripts/mkw100/build.sh` および `build_rr.sh` を使用します（`docs/building-macos.md` 参照）。
 
-A fork of WiiCompiled; the upstream documentation is in `README-UPSTREAM.md`. GPLv3, like upstream: keep `LICENSE`, upstream attribution and dependency licences (`THIRD-PARTY-NOTICES.md`). Instant item boxes follow Anarion's inactive-store approach, also documented by Unnamed at https://mariokartwii.com/showthread.php?tid=2206. 200cc follows Pulsar (MelgMKW, MIT), and so does the HUD speedometer: its layout and digit pictures are Pulsar's (`runtime/assets/mkw100/README.md`). The item cycler is _Ro's (https://mariokartwii.com/showthread.php?tid=2674). Position icon credits are in `runtime/assets/rank_icons/README.md`. Never publish game files or built game executables with this source.
+変更を送信する前は、12 人対戦と大人数対戦の両方でメニュー遷移・1 レース完走・次レースへの移行をテストし、検証した人数・モード・コントローラーを明記してください。意図した変更でない限り、12 人対戦時の挙動は変えないでください。
+
+## クレジット・ライセンス
+
+WiiCompiled のフォークプロジェクトです（アップストリームのドキュメントは `README-UPSTREAM.md`）。アップストリームと同様にライセンスは **GPLv3** です（`LICENSE`、アップストリームの帰属表示、依存ライブラリのライセンス表記 `THIRD-PARTY-NOTICES.md` を保持してください）。
+
+- 即復活アイテムボックス：Anarion 氏の inactive-store 方式（Unnamed 氏による解説：https://mariokartwii.com/showthread.php?tid=2206）
+- 200cc および HUD スピードメーター：Pulsar（MelgMKW 氏、MIT。レイアウトと数字画像は `runtime/assets/mkw100/README.md` 参照）
+- アイテムサイクラー：_Ro 氏（https://mariokartwii.com/showthread.php?tid=2674）
+- 順位アイコン：`runtime/assets/rank_icons/README.md` 参照
+
+ゲーム本体のファイルやビルド済みの実行ファイルをこのソースコードと一緒に公開・配布しないでください。
