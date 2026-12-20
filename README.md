@@ -159,9 +159,9 @@ Aurora への変更は `patches/aurora` にパッチとして保持されてお�
 
 WiiCompiled のフォークプロジェクトです（アップストリームのドキュメントは `README-UPSTREAM.md`）。アップストリームと同様にライセンスは **GPLv3** です（`LICENSE`、アップストリームの帰属表示、依存ライブラリのライセンス表記 `THIRD-PARTY-NOTICES.md` を保持してください）。
 
-- 即復活アイテムボックス：Anarion 氏の inactive-store 方式（Unnamed 氏による解説：https://mariokartwii.com/showthread.php?tid=2206）
+- 即復活アイテムボックス：Anarion 氏の inactive-store 方式（[Unnamed 氏による解説](https://mariokartwii.com/showthread.php?tid=2206)）
 - 200cc および HUD スピードメーター：Pulsar（MelgMKW 氏、MIT。レイアウトと数字画像は `runtime/assets/mkw100/README.md` 参照）
-- アイテムサイクラー：_Ro 氏（https://mariokartwii.com/showthread.php?tid=2674）
+- アイテムサイクラー：_Ro 氏（[スレッドリンク](https://mariokartwii.com/showthread.php?tid=2674)）
 - 順位アイコン：`runtime/assets/rank_icons/README.md` 参照
 
 ゲーム本体のファイルやビルド済みの実行ファイルをこのソースコードと一緒に公開・配布しないでください。
