@@ -1302,7 +1302,9 @@ extern "C" void LocalVs_Lightning_80580438(CpuContext* ctx) {
     const uint32_t place=Memory::Read8(Memory::Read32(Memory::Read32(info+0xC)+4*id)+0x20);
     if (!place || place>count) { ctx->gpr[3]=0; return; }
     const uint32_t row=(place-1)*11/(count-1);
-    const uint32_t frames=Memory::Read16(0x80891A20u+2*row)+72; // PAL duration table
+    // Stock 12-player lightning duration table (PAL 0x80891A20, NTSC-J 0x80891070), identical across regions.
+    static constexpr std::array<uint16_t, 12> kLightningDuration{{690,645,600,555,510,450,390,330,270,210,150,90}};
+    const uint32_t frames=uint32_t(kLightningDuration[row])+72;
     ctx->gpr[4]=frames; ctx->gpr[5]=0; ctx->gpr[6]=0;
     MKW_GUEST_FUNC(80580778)(ctx);
     RT_LOGF("local-vs", "lightning: slot=%u place=%u duration=%u applied=%u\n",id,place,frames,ctx->gpr[3]);
