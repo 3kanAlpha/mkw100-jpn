@@ -831,11 +831,11 @@
 0x80881E8C  # race
 0x80887E24  # race
 0x80888C94  # race
-0x81852B10  profile=retro-rewind  # race (added by hand: Retro Rewind character icon loader, Code.pul)
-0x81852BC4  profile=retro-rewind  # race (added by hand: Retro Rewind character icon loader, Code.pul)
-0x81852C6C  profile=retro-rewind  # race (added by hand: Retro Rewind character icon loader, Code.pul)
-0x81852D10  profile=retro-rewind  # menu (added by hand: Retro Rewind character icon loader, Code.pul)
-0x81852EF0  profile=retro-rewind  # race (added by hand: Retro Rewind minimap icon, Code.pul)
+0x81852B10  profile=retro-rewind build=5061374c  # race (added by hand: Retro Rewind character icon loader, Code.pul)
+0x81852BC4  profile=retro-rewind build=5061374c  # race (added by hand: Retro Rewind character icon loader, Code.pul)
+0x81852C6C  profile=retro-rewind build=5061374c  # race (added by hand: Retro Rewind character icon loader, Code.pul)
+0x81852D10  profile=retro-rewind build=5061374c  # menu (added by hand: Retro Rewind character icon loader, Code.pul)
+0x81852EF0  profile=retro-rewind build=5061374c  # race (added by hand: Retro Rewind minimap icon, Code.pul)
 # Item Fever (Code.pul) racer slot reads: every `mulli rD, rA, 0xF0` in its module, all of them
 # Racedata player slots (minimap and character icons showed Mario for racers 12+).
 0x8180D998  profile=item-fever  # race (added by hand: Item Fever, Code.pul)
@@ -884,59 +884,59 @@
 0x81881C14  profile=item-fever  # race (added by hand: Item Fever, Code.pul)
 # Retro Rewind (Code.pul): the rest of its `mulli rD, rA, 0xF0` racer slot reads (minimap, team and
 # menu code read garbage for racers 12+; the minimap showed Mario).
-0x81805828  profile=retro-rewind  # race (added by hand: Retro Rewind, Code.pul)
-0x81805874  profile=retro-rewind  # race (added by hand: Retro Rewind, Code.pul)
-0x81806230  profile=retro-rewind  # race (added by hand: Retro Rewind, Code.pul)
-0x81808238  profile=retro-rewind  # race (added by hand: Retro Rewind, Code.pul)
-0x818084B4  profile=retro-rewind  # race (added by hand: Retro Rewind, Code.pul)
-0x81809338  profile=retro-rewind  # race (added by hand: Retro Rewind, Code.pul)
-0x81809350  profile=retro-rewind  # race (added by hand: Retro Rewind, Code.pul)
-0x8180A7C4  profile=retro-rewind  # race (added by hand: Retro Rewind, Code.pul)
-0x8180A7DC  profile=retro-rewind  # race (added by hand: Retro Rewind, Code.pul)
-0x8180A828  profile=retro-rewind  # race (added by hand: Retro Rewind, Code.pul)
-0x8180A924  profile=retro-rewind  # race (added by hand: Retro Rewind, Code.pul)
-0x8180A9CC  profile=retro-rewind  # race (added by hand: Retro Rewind, Code.pul)
-0x8180C334  profile=retro-rewind  # race (added by hand: Retro Rewind, Code.pul)
-0x8180C70C  profile=retro-rewind  # race (added by hand: Retro Rewind, Code.pul)
-0x8180C81C  profile=retro-rewind  # race (added by hand: Retro Rewind, Code.pul)
-0x8180C824  profile=retro-rewind  # race (added by hand: Retro Rewind, Code.pul)
-0x8180C880  profile=retro-rewind  # race (added by hand: Retro Rewind, Code.pul)
-0x8180C8A4  profile=retro-rewind  # race (added by hand: Retro Rewind, Code.pul)
-0x8180CC54  profile=retro-rewind  # race (added by hand: Retro Rewind, Code.pul)
-0x8180E18C  profile=retro-rewind  # race (added by hand: Retro Rewind, Code.pul)
-0x8180E1B0  profile=retro-rewind  # race (added by hand: Retro Rewind, Code.pul)
-0x8180F3C4  profile=retro-rewind  # race (added by hand: Retro Rewind, Code.pul)
-0x8180F758  profile=retro-rewind  # race (added by hand: Retro Rewind, Code.pul)
-0x818107DC  profile=retro-rewind  # race (added by hand: Retro Rewind, Code.pul)
-0x8181165C  profile=retro-rewind  # race (added by hand: Retro Rewind, Code.pul)
-0x81812688  profile=retro-rewind  # race (added by hand: Retro Rewind, Code.pul)
-0x81812940  profile=retro-rewind  # race (added by hand: Retro Rewind, Code.pul)
-0x818142A4  profile=retro-rewind  # race (added by hand: Retro Rewind, Code.pul)
-0x818149A0  profile=retro-rewind  # race (added by hand: Retro Rewind, Code.pul)
-0x818157A0  profile=retro-rewind  # race (added by hand: Retro Rewind, Code.pul)
-0x818157E8  profile=retro-rewind  # race (added by hand: Retro Rewind, Code.pul)
-0x81815854  profile=retro-rewind  # race (added by hand: Retro Rewind, Code.pul)
-0x81816300  profile=retro-rewind  # race (added by hand: Retro Rewind, Code.pul)
-0x81830714  profile=retro-rewind  # race (added by hand: Retro Rewind, Code.pul)
-0x81830F48  profile=retro-rewind  # race (added by hand: Retro Rewind, Code.pul)
-0x81832A34  profile=retro-rewind  # race (added by hand: Retro Rewind, Code.pul)
-0x818341E0  profile=retro-rewind  # race (added by hand: Retro Rewind, Code.pul)
-0x81835A30  profile=retro-rewind  # race (added by hand: Retro Rewind, Code.pul)
-0x81838790  profile=retro-rewind  # race (added by hand: Retro Rewind, Code.pul)
-0x81838870  profile=retro-rewind  # race (added by hand: Retro Rewind, Code.pul)
-0x81839210  profile=retro-rewind  # race (added by hand: Retro Rewind, Code.pul)
-0x81839750  profile=retro-rewind  # race (added by hand: Retro Rewind, Code.pul)
-0x81839894  profile=retro-rewind  # race (added by hand: Retro Rewind, Code.pul)
-0x8184D8B8  profile=retro-rewind  # race (added by hand: Retro Rewind, Code.pul)
-0x8184E7D8  profile=retro-rewind  # race (added by hand: Retro Rewind, Code.pul)
-0x81856C68  profile=retro-rewind  # race (added by hand: Retro Rewind, Code.pul)
-0x81856F90  profile=retro-rewind  # race (added by hand: Retro Rewind, Code.pul)
-0x8185784C  profile=retro-rewind  # race (added by hand: Retro Rewind, Code.pul)
-0x81859800  profile=retro-rewind  # race (added by hand: Retro Rewind, Code.pul)
-0x818599F8  profile=retro-rewind  # race (added by hand: Retro Rewind, Code.pul)
-0x81859A48  profile=retro-rewind  # race (added by hand: Retro Rewind, Code.pul)
-0x8185A3EC  profile=retro-rewind  # race (added by hand: Retro Rewind, Code.pul)
-0x81863524  profile=retro-rewind  # race (added by hand: Retro Rewind, Code.pul)
+0x81805828  profile=retro-rewind build=5061374c  # race (added by hand: Retro Rewind, Code.pul)
+0x81805874  profile=retro-rewind build=5061374c  # race (added by hand: Retro Rewind, Code.pul)
+0x81806230  profile=retro-rewind build=5061374c  # race (added by hand: Retro Rewind, Code.pul)
+0x81808238  profile=retro-rewind build=5061374c  # race (added by hand: Retro Rewind, Code.pul)
+0x818084B4  profile=retro-rewind build=5061374c  # race (added by hand: Retro Rewind, Code.pul)
+0x81809338  profile=retro-rewind build=5061374c  # race (added by hand: Retro Rewind, Code.pul)
+0x81809350  profile=retro-rewind build=5061374c  # race (added by hand: Retro Rewind, Code.pul)
+0x8180A7C4  profile=retro-rewind build=5061374c  # race (added by hand: Retro Rewind, Code.pul)
+0x8180A7DC  profile=retro-rewind build=5061374c  # race (added by hand: Retro Rewind, Code.pul)
+0x8180A828  profile=retro-rewind build=5061374c  # race (added by hand: Retro Rewind, Code.pul)
+0x8180A924  profile=retro-rewind build=5061374c  # race (added by hand: Retro Rewind, Code.pul)
+0x8180A9CC  profile=retro-rewind build=5061374c  # race (added by hand: Retro Rewind, Code.pul)
+0x8180C334  profile=retro-rewind build=5061374c  # race (added by hand: Retro Rewind, Code.pul)
+0x8180C70C  profile=retro-rewind build=5061374c  # race (added by hand: Retro Rewind, Code.pul)
+0x8180C81C  profile=retro-rewind build=5061374c  # race (added by hand: Retro Rewind, Code.pul)
+0x8180C824  profile=retro-rewind build=5061374c  # race (added by hand: Retro Rewind, Code.pul)
+0x8180C880  profile=retro-rewind build=5061374c  # race (added by hand: Retro Rewind, Code.pul)
+0x8180C8A4  profile=retro-rewind build=5061374c  # race (added by hand: Retro Rewind, Code.pul)
+0x8180CC54  profile=retro-rewind build=5061374c  # race (added by hand: Retro Rewind, Code.pul)
+0x8180E18C  profile=retro-rewind build=5061374c  # race (added by hand: Retro Rewind, Code.pul)
+0x8180E1B0  profile=retro-rewind build=5061374c  # race (added by hand: Retro Rewind, Code.pul)
+0x8180F3C4  profile=retro-rewind build=5061374c  # race (added by hand: Retro Rewind, Code.pul)
+0x8180F758  profile=retro-rewind build=5061374c  # race (added by hand: Retro Rewind, Code.pul)
+0x818107DC  profile=retro-rewind build=5061374c  # race (added by hand: Retro Rewind, Code.pul)
+0x8181165C  profile=retro-rewind build=5061374c  # race (added by hand: Retro Rewind, Code.pul)
+0x81812688  profile=retro-rewind build=5061374c  # race (added by hand: Retro Rewind, Code.pul)
+0x81812940  profile=retro-rewind build=5061374c  # race (added by hand: Retro Rewind, Code.pul)
+0x818142A4  profile=retro-rewind build=5061374c  # race (added by hand: Retro Rewind, Code.pul)
+0x818149A0  profile=retro-rewind build=5061374c  # race (added by hand: Retro Rewind, Code.pul)
+0x818157A0  profile=retro-rewind build=5061374c  # race (added by hand: Retro Rewind, Code.pul)
+0x818157E8  profile=retro-rewind build=5061374c  # race (added by hand: Retro Rewind, Code.pul)
+0x81815854  profile=retro-rewind build=5061374c  # race (added by hand: Retro Rewind, Code.pul)
+0x81816300  profile=retro-rewind build=5061374c  # race (added by hand: Retro Rewind, Code.pul)
+0x81830714  profile=retro-rewind build=5061374c  # race (added by hand: Retro Rewind, Code.pul)
+0x81830F48  profile=retro-rewind build=5061374c  # race (added by hand: Retro Rewind, Code.pul)
+0x81832A34  profile=retro-rewind build=5061374c  # race (added by hand: Retro Rewind, Code.pul)
+0x818341E0  profile=retro-rewind build=5061374c  # race (added by hand: Retro Rewind, Code.pul)
+0x81835A30  profile=retro-rewind build=5061374c  # race (added by hand: Retro Rewind, Code.pul)
+0x81838790  profile=retro-rewind build=5061374c  # race (added by hand: Retro Rewind, Code.pul)
+0x81838870  profile=retro-rewind build=5061374c  # race (added by hand: Retro Rewind, Code.pul)
+0x81839210  profile=retro-rewind build=5061374c  # race (added by hand: Retro Rewind, Code.pul)
+0x81839750  profile=retro-rewind build=5061374c  # race (added by hand: Retro Rewind, Code.pul)
+0x81839894  profile=retro-rewind build=5061374c  # race (added by hand: Retro Rewind, Code.pul)
+0x8184D8B8  profile=retro-rewind build=5061374c  # race (added by hand: Retro Rewind, Code.pul)
+0x8184E7D8  profile=retro-rewind build=5061374c  # race (added by hand: Retro Rewind, Code.pul)
+0x81856C68  profile=retro-rewind build=5061374c  # race (added by hand: Retro Rewind, Code.pul)
+0x81856F90  profile=retro-rewind build=5061374c  # race (added by hand: Retro Rewind, Code.pul)
+0x8185784C  profile=retro-rewind build=5061374c  # race (added by hand: Retro Rewind, Code.pul)
+0x81859800  profile=retro-rewind build=5061374c  # race (added by hand: Retro Rewind, Code.pul)
+0x818599F8  profile=retro-rewind build=5061374c  # race (added by hand: Retro Rewind, Code.pul)
+0x81859A48  profile=retro-rewind build=5061374c  # race (added by hand: Retro Rewind, Code.pul)
+0x8185A3EC  profile=retro-rewind build=5061374c  # race (added by hand: Retro Rewind, Code.pul)
+0x81863524  profile=retro-rewind build=5061374c  # race (added by hand: Retro Rewind, Code.pul)
 # Formula Kart Wii (payload at 0x808DD400, converted by scripts/mkw100/fkw_to_kamek.py) racer slot
 # reads: every `mulli rD, rA, 0xF0` in the payload, all Racedata player slots (playerType reads in
 # the item randomizer, the online race-completion share and the track check).
@@ -976,3 +976,86 @@
 0x8182A268  profile=insane-kart  # race (added by hand: Insane Kart Wii, Code.pul)
 0x8182AEE0  profile=insane-kart  # race (added by hand: Insane Kart Wii, Code.pul)
 0x8183A51C  profile=insane-kart  # race (added by hand: Insane Kart Wii, Code.pul)
+
+# Retro Rewind 6.14.0 (Kamek code SHA-1 7a4085f2...): every `mulli rD, rA, 0xF0` in the module, as
+# for 6.13.5 above (53 of them moved from 6.13.5's, 27 new in 6.14.0).
+0x81805A1C  profile=retro-rewind build=7a4085f2  # Retro Rewind 6.14.0, Code.pul
+0x81805A68  profile=retro-rewind build=7a4085f2  # Retro Rewind 6.14.0, Code.pul
+0x81806E70  profile=retro-rewind build=7a4085f2  # Retro Rewind 6.14.0, Code.pul
+0x81808CDC  profile=retro-rewind build=7a4085f2  # Retro Rewind 6.14.0, Code.pul
+0x81808F6C  profile=retro-rewind build=7a4085f2  # Retro Rewind 6.14.0, Code.pul
+0x81809F48  profile=retro-rewind build=7a4085f2  # Retro Rewind 6.14.0, Code.pul
+0x81809F60  profile=retro-rewind build=7a4085f2  # Retro Rewind 6.14.0, Code.pul
+0x8180B448  profile=retro-rewind build=7a4085f2  # Retro Rewind 6.14.0, Code.pul
+0x8180B460  profile=retro-rewind build=7a4085f2  # Retro Rewind 6.14.0, Code.pul
+0x8180B4AC  profile=retro-rewind build=7a4085f2  # Retro Rewind 6.14.0, Code.pul
+0x8180B5A8  profile=retro-rewind build=7a4085f2  # Retro Rewind 6.14.0, Code.pul
+0x8180B650  profile=retro-rewind build=7a4085f2  # Retro Rewind 6.14.0, Code.pul
+0x8180C67C  profile=retro-rewind build=7a4085f2  # Retro Rewind 6.14.0, Code.pul
+0x8180CF60  profile=retro-rewind build=7a4085f2  # Retro Rewind 6.14.0, Code.pul
+0x8180D360  profile=retro-rewind build=7a4085f2  # Retro Rewind 6.14.0, Code.pul
+0x8180D4F8  profile=retro-rewind build=7a4085f2  # Retro Rewind 6.14.0, Code.pul
+0x8180D634  profile=retro-rewind build=7a4085f2  # Retro Rewind 6.14.0, Code.pul
+0x8180D63C  profile=retro-rewind build=7a4085f2  # Retro Rewind 6.14.0, Code.pul
+0x8180D698  profile=retro-rewind build=7a4085f2  # Retro Rewind 6.14.0, Code.pul
+0x8180D6BC  profile=retro-rewind build=7a4085f2  # Retro Rewind 6.14.0, Code.pul
+0x8180DA78  profile=retro-rewind build=7a4085f2  # Retro Rewind 6.14.0, Code.pul
+0x8180F8E8  profile=retro-rewind build=7a4085f2  # Retro Rewind 6.14.0, Code.pul
+0x8180F90C  profile=retro-rewind build=7a4085f2  # Retro Rewind 6.14.0, Code.pul
+0x81810070  profile=retro-rewind build=7a4085f2  # Retro Rewind 6.14.0, Code.pul
+0x81810B98  profile=retro-rewind build=7a4085f2  # Retro Rewind 6.14.0, Code.pul
+0x81810F20  profile=retro-rewind build=7a4085f2  # Retro Rewind 6.14.0, Code.pul
+0x81812094  profile=retro-rewind build=7a4085f2  # Retro Rewind 6.14.0, Code.pul
+0x818120E0  profile=retro-rewind build=7a4085f2  # Retro Rewind 6.14.0, Code.pul
+0x81812E90  profile=retro-rewind build=7a4085f2  # Retro Rewind 6.14.0, Code.pul
+0x81813780  profile=retro-rewind build=7a4085f2  # Retro Rewind 6.14.0, Code.pul
+0x81813A38  profile=retro-rewind build=7a4085f2  # Retro Rewind 6.14.0, Code.pul
+0x81816D04  profile=retro-rewind build=7a4085f2  # Retro Rewind 6.14.0, Code.pul
+0x81817400  profile=retro-rewind build=7a4085f2  # Retro Rewind 6.14.0, Code.pul
+0x81818D48  profile=retro-rewind build=7a4085f2  # Retro Rewind 6.14.0, Code.pul
+0x81818D94  profile=retro-rewind build=7a4085f2  # Retro Rewind 6.14.0, Code.pul
+0x81818E00  profile=retro-rewind build=7a4085f2  # Retro Rewind 6.14.0, Code.pul
+0x818198A8  profile=retro-rewind build=7a4085f2  # Retro Rewind 6.14.0, Code.pul
+0x81828C98  profile=retro-rewind build=7a4085f2  # Retro Rewind 6.14.0, Code.pul
+0x81828E8C  profile=retro-rewind build=7a4085f2  # Retro Rewind 6.14.0, Code.pul
+0x81829018  profile=retro-rewind build=7a4085f2  # Retro Rewind 6.14.0, Code.pul
+0x8182905C  profile=retro-rewind build=7a4085f2  # Retro Rewind 6.14.0, Code.pul
+0x818290A8  profile=retro-rewind build=7a4085f2  # Retro Rewind 6.14.0, Code.pul
+0x8182A0A0  profile=retro-rewind build=7a4085f2  # Retro Rewind 6.14.0, Code.pul
+0x8182FC4C  profile=retro-rewind build=7a4085f2  # Retro Rewind 6.14.0, Code.pul
+0x81836350  profile=retro-rewind build=7a4085f2  # Retro Rewind 6.14.0, Code.pul
+0x81836B7C  profile=retro-rewind build=7a4085f2  # Retro Rewind 6.14.0, Code.pul
+0x81838674  profile=retro-rewind build=7a4085f2  # Retro Rewind 6.14.0, Code.pul
+0x81839E40  profile=retro-rewind build=7a4085f2  # Retro Rewind 6.14.0, Code.pul
+0x8183B690  profile=retro-rewind build=7a4085f2  # Retro Rewind 6.14.0, Code.pul
+0x8183E31C  profile=retro-rewind build=7a4085f2  # Retro Rewind 6.14.0, Code.pul
+0x8183E43C  profile=retro-rewind build=7a4085f2  # Retro Rewind 6.14.0, Code.pul
+0x8183EE08  profile=retro-rewind build=7a4085f2  # Retro Rewind 6.14.0, Code.pul
+0x8183F4D8  profile=retro-rewind build=7a4085f2  # Retro Rewind 6.14.0, Code.pul
+0x8183F658  profile=retro-rewind build=7a4085f2  # Retro Rewind 6.14.0, Code.pul
+0x81854170  profile=retro-rewind build=7a4085f2  # Retro Rewind 6.14.0, Code.pul
+0x81855078  profile=retro-rewind build=7a4085f2  # Retro Rewind 6.14.0, Code.pul
+0x8185948C  profile=retro-rewind build=7a4085f2  # Retro Rewind 6.14.0, Code.pul
+0x81859540  profile=retro-rewind build=7a4085f2  # Retro Rewind 6.14.0, Code.pul
+0x81859610  profile=retro-rewind build=7a4085f2  # Retro Rewind 6.14.0, Code.pul
+0x818596B4  profile=retro-rewind build=7a4085f2  # Retro Rewind 6.14.0, Code.pul
+0x81859758  profile=retro-rewind build=7a4085f2  # Retro Rewind 6.14.0, Code.pul
+0x81859938  profile=retro-rewind build=7a4085f2  # Retro Rewind 6.14.0, Code.pul
+0x8185CB60  profile=retro-rewind build=7a4085f2  # Retro Rewind 6.14.0, Code.pul
+0x8185CBD4  profile=retro-rewind build=7a4085f2  # Retro Rewind 6.14.0, Code.pul
+0x8185CD08  profile=retro-rewind build=7a4085f2  # Retro Rewind 6.14.0, Code.pul
+0x8185CD14  profile=retro-rewind build=7a4085f2  # Retro Rewind 6.14.0, Code.pul
+0x8185CDD4  profile=retro-rewind build=7a4085f2  # Retro Rewind 6.14.0, Code.pul
+0x8185CE44  profile=retro-rewind build=7a4085f2  # Retro Rewind 6.14.0, Code.pul
+0x8185CEC0  profile=retro-rewind build=7a4085f2  # Retro Rewind 6.14.0, Code.pul
+0x8185D078  profile=retro-rewind build=7a4085f2  # Retro Rewind 6.14.0, Code.pul
+0x8185D0BC  profile=retro-rewind build=7a4085f2  # Retro Rewind 6.14.0, Code.pul
+0x8185D2B4  profile=retro-rewind build=7a4085f2  # Retro Rewind 6.14.0, Code.pul
+0x8185D558  profile=retro-rewind build=7a4085f2  # Retro Rewind 6.14.0, Code.pul
+0x8185D6E8  profile=retro-rewind build=7a4085f2  # Retro Rewind 6.14.0, Code.pul
+0x8185E774  profile=retro-rewind build=7a4085f2  # Retro Rewind 6.14.0, Code.pul
+0x8185EA28  profile=retro-rewind build=7a4085f2  # Retro Rewind 6.14.0, Code.pul
+0x8185EB7C  profile=retro-rewind build=7a4085f2  # Retro Rewind 6.14.0, Code.pul
+0x8185F440  profile=retro-rewind build=7a4085f2  # Retro Rewind 6.14.0, Code.pul
+0x81861B50  profile=retro-rewind build=7a4085f2  # Retro Rewind 6.14.0, Code.pul
+0x8186A538  profile=retro-rewind build=7a4085f2  # Retro Rewind 6.14.0, Code.pul

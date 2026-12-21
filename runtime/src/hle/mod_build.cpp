@@ -2,6 +2,8 @@
 
 #include "hle/mod_build.h"
 
+#include "guest_abi/rr_versions.h"
+
 #include "memory.h"
 #include "runtime_log.h"
 
@@ -14,9 +16,6 @@ constexpr uint32_t kKamekCodeSha1 = 0x800017B0;  // 20 bytes, written by the mod
 
 struct KnownBuild { ModBuild::Kind kind; uint8_t sha1[20]; const char* name; };
 constexpr KnownBuild kKnownBuilds[] = {
-    {ModBuild::Kind::RetroRewind,
-     {0x50, 0x61, 0x37, 0x4C, 0x93, 0x7B, 0x8E, 0xBE, 0x70, 0xFA, 0x67, 0xBE, 0xF7, 0xF3, 0x5B, 0x16, 0xF6, 0xE9, 0x22, 0x8B},
-     "WheelWizard RetroRewind6"},
     {ModBuild::Kind::ItemFever,
      {0xCC, 0x8A, 0x2C, 0xD8, 0x87, 0x25, 0x79, 0x82, 0x4E, 0x32, 0xBD, 0x11, 0xF5, 0x5D, 0xA6, 0x37, 0xA2, 0x39, 0xC9, 0xC3},
      "Item Fever 1.1.2"},
@@ -41,22 +40,28 @@ constexpr KnownBuild kKnownBuilds[] = {
 constexpr uint32_t kCombinedMarker = 0x818AFF00;
 constexpr char kCombinedMagic[16] = "MKW100 RR+IF v1";
 
+// Retro Rewind's builds are guest_abi/rr_versions.inc's. A build counts only when it is the one this
+// exe was translated from: its addresses (rr_versions.h) are the exe's.
+bool IsThisExesRetroRewind(const uint8_t* sha1) {
+    const RrVersions::Build build = RrVersions::FromDigest(sha1);
+    return build != RrVersions::Build::None && build == RrVersions::Current();
+}
+
 bool CombinedFromKnownBuilds() {
     if (!Memory::Contains(kCombinedMarker, 56)) return false;
     for (uint32_t i = 0; i < 16; ++i)
         if (Memory::Read8(kCombinedMarker + i) != uint8_t(kCombinedMagic[i])) return false;
-    for (uint32_t part = 0; part < 2; ++part) {
-        const ModBuild::Kind want = part == 0 ? ModBuild::Kind::RetroRewind : ModBuild::Kind::ItemFever;
-        bool found = false;
-        for (const KnownBuild& b : kKnownBuilds) {
-            if (b.kind != want) continue;
-            bool same = true;
-            for (uint32_t i = 0; i < 20; ++i) same &= Memory::Read8(kCombinedMarker + 16 + part * 20 + i) == b.sha1[i];
-            found |= same;
-        }
-        if (!found) return false;
+    uint8_t part[2][20];
+    for (uint32_t p = 0; p < 2; ++p)
+        for (uint32_t i = 0; i < 20; ++i) part[p][i] = Memory::Read8(kCombinedMarker + 16 + p * 20 + i);
+    if (!IsThisExesRetroRewind(part[0])) return false;
+    for (const KnownBuild& b : kKnownBuilds) {
+        if (b.kind != ModBuild::Kind::ItemFever) continue;
+        bool same = true;
+        for (uint32_t i = 0; i < 20; ++i) same &= part[1][i] == b.sha1[i];
+        if (same) return true;
     }
-    return true;
+    return false;
 }
 
 std::atomic<int> g_kind{-1};  // decided once the digest is present
@@ -80,9 +85,21 @@ Kind Current() {
         for (uint32_t i = 0; i < 20; ++i) same &= digest[i] == b.sha1[i];
         if (same) { kind = b.kind; name = b.name; break; }
     }
+    const RrVersions::Build rr = RrVersions::FromDigest(digest);
+    if (kind == Kind::Unknown && rr != RrVersions::Build::None) {
+        if (IsThisExesRetroRewind(digest)) {
+            kind = Kind::RetroRewind;
+            name = RrVersions::Name(rr);
+        } else {
+            RT_LOGF("mod-build", "WARNING: this exe was built for %s, but the Code.pul is %s; rebuild "
+                    "MKW100 for it\n", RrVersions::Name(RrVersions::Current()), RrVersions::Name(rr));
+        }
+    }
     if (kind == Kind::Unknown && CombinedFromKnownBuilds()) {
         kind = Kind::RetroRewindItemFever;
-        name = "Retro Rewind + Item Fever items (combined from WheelWizard RetroRewind6 and Item Fever 1.1.2)";
+        name = RrVersions::Current() == RrVersions::Build::V6140
+            ? "Retro Rewind + Item Fever items (combined from Retro Rewind 6.14.0 and Item Fever 1.1.2)"
+            : "Retro Rewind + Item Fever items (combined from Retro Rewind 6.13.5 and Item Fever 1.1.2)";
     }
     if (kind == Kind::Unknown) {
         RT_LOGF("mod-build", "WARNING: this Code.pul is not a build MKW100's pack fixes were measured on "

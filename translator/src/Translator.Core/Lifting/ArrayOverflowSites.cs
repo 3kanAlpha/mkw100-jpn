@@ -311,7 +311,7 @@ public sealed class ArrayOverflowSites
     }
 
     /// <summary>
-    /// One site per line: `0xADDRESS class-id kind stride offset [0xSHADOW] [profile=NAME]`, kind
+    /// One site per line: `0xADDRESS class-id kind stride offset [0xSHADOW] [profile=NAME] [build=SHA1PREFIX]`, kind
     /// `scale`, `step` or `index`; offset a 0x-prefixed byte offset from the instance (index: the
     /// table's address, stride its element size, SHADOW required); `#` starts a comment. A site with
     /// a profile only applies when translate-mod runs that profile.
@@ -338,7 +338,14 @@ public sealed class ArrayOverflowSites
             FormatException Bad(string why) => new($"{path}:{index + 1}: {why}: '{text}'");
             var profile = all.Where(f => f.StartsWith("profile=", StringComparison.Ordinal))
                 .Select(f => f["profile=".Length..]).SingleOrDefault();
-            var fields = all.Where(f => !f.StartsWith("profile=", StringComparison.Ordinal)).ToArray();
+            // mkw100: `build=SHA1PREFIX` lines hold addresses in one Retro Rewind build
+            // (Translator.Core.RetroRewindVersions); they apply only when translating that build.
+            var build = all.Where(f => f.StartsWith("build=", StringComparison.Ordinal))
+                .Select(f => f["build=".Length..]).SingleOrDefault();
+            if (!RetroRewindVersions.SiteApplies(build))
+                continue;
+            var fields = all.Where(f => !f.StartsWith("profile=", StringComparison.Ordinal) &&
+                                        !f.StartsWith("build=", StringComparison.Ordinal)).ToArray();
             if (fields.Length < 5)
                 throw Bad("expected address, class id, kind, stride, offset");
             var kind = fields[2] switch

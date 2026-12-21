@@ -26,6 +26,8 @@ Plan file, one entry per line (# comments):
     own-func 0xADDRESS         # the same, and drop all of RR's patches inside that function
     rename-string OLD NEW      # replace a NUL-terminated string in IF's module (same length)
     stub-rr 0xADDRESS          # make the RR function at this guest address return at once (blr)
+    ... build=PREFIX           # (any line) only for the Retro Rewind build whose Kamek code SHA-1
+                               # starts with PREFIX: RR module addresses differ between RR builds
     drop-rr 0xADDRESS          # leave out RR's patch at this game address (the game's code runs)
     write32 0xADDRESS 0xVALUE  # an extra patch of MKW100's own: write VALUE at a game address
     nest-bl 0xIF_OFF 0xRR_OFF  # IF's `bl <game function>` at IF module offset IF_OFF calls RR's wrapper
@@ -49,13 +51,16 @@ ADDRESS_ARG = {'Addr32', 'Lo16', 'Hi16', 'Ha16', 'Rel24', 'B', 'BL', 'CWPtr'}  #
 LINK_BASE = 0x803992E0  # where the Pulsar loader puts Code.pul on a PAL Wii (recomp.yml module_link_base)
 
 
-def read_plan(path):
+def read_plan(path, rr_digest=''):
     plan = {'if-offset': 0xC0000, 'chain': [], 'keep': set(), 'keep-func': set(), 'own-func': set(),
             'rename-string': [], 'stub-rr': [], 'keep-range': [], 'drop-rr': set(), 'write32': [],
             'nest-bl': [], 'nest-ctr': []}
     for raw in open(path, encoding='utf-8'):
         line = raw.split('#', 1)[0].split()
-        if not line:
+        # `build=PREFIX`: the line holds Retro Rewind addresses of that build only (mod-builds.txt).
+        builds = [f[len('build='):] for f in line if f.startswith('build=')]
+        line = [f for f in line if not f.startswith('build=')]
+        if not line or (builds and not rr_digest.startswith(builds[0].lower())):
             continue
         if line[0] == 'rename-string':
             if len(line) != 3 or len(line[1]) != len(line[2]):
@@ -141,7 +146,6 @@ def main():
     ap.add_argument('--manifest', help='base manifest, needed for keep-func')
     ap.add_argument('--out', required=True)
     a = ap.parse_args()
-    plan = read_plan(a.plan)
     rr, iff = parse_pul(a.rr), parse_pul(a.if_)
     # The plan and MKW100's site lists hold addresses inside one build of each pack.
     digests = {'retro-rewind': hashlib.sha1(rr['blob']).hexdigest(), 'item-fever': hashlib.sha1(iff['blob']).hexdigest()}
@@ -155,6 +159,7 @@ def main():
         if digest not in known.get(profile, set()):
             raise SystemExit(f'{profile} Code.pul (Kamek code SHA-1 {digest}) is not a build listed in {builds}; '
                              'the plan holds addresses of the listed one (docs/mkw100/UPDATING.md)')
+    plan = read_plan(a.plan, digests['retro-rewind'])
     off = plan['if-offset']
     rr_end = rr['code'] + rr['bss']
     if off < rr_end + 0x1000 or off % 0x10000:

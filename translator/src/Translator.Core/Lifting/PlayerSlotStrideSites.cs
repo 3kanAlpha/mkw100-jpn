@@ -86,7 +86,8 @@ public sealed class PlayerSlotStrideSites
     /// One `0x80xxxxxx` per line: a mulli site, or with a second field `deref` a deref site;
     /// `#` starts a comment.
     /// </summary>
-    /// <param name="profile">The translate-mod profile; lines tagged `profile=NAME` apply only to it.</param>
+    /// <param name="profile">The translate-mod profile; lines tagged `profile=NAME` apply only to it, lines
+    /// tagged `build=SHA1PREFIX` only to that Retro Rewind build (RetroRewindVersions.Current).</param>
     /// <summary>The file the current sites were loaded from.</summary>
     public static string? SourcePath { get; private set; }
 
@@ -103,7 +104,12 @@ public sealed class PlayerSlotStrideSites
             var all = text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
             var siteProfile = all.Where(f => f.StartsWith("profile=", StringComparison.Ordinal))
                 .Select(f => f["profile=".Length..]).SingleOrDefault();
-            var fields = all.Where(f => !f.StartsWith("profile=", StringComparison.Ordinal)).ToArray();
+            var build = all.Where(f => f.StartsWith("build=", StringComparison.Ordinal))
+                .Select(f => f["build=".Length..]).SingleOrDefault();
+            if (!RetroRewindVersions.SiteApplies(build))
+                continue;
+            var fields = all.Where(f => !f.StartsWith("profile=", StringComparison.Ordinal) &&
+                                        !f.StartsWith("build=", StringComparison.Ordinal)).ToArray();
             if (siteProfile is not null && !string.Equals(siteProfile, profile, StringComparison.OrdinalIgnoreCase))
                 continue;
             if (!fields[0].StartsWith("0x", StringComparison.OrdinalIgnoreCase)

@@ -24,6 +24,7 @@ bool NandProcessPendingCallbacks(CpuContext*, int);
 void LogNandError(const char*, const char*, ...) { std::abort(); }
 
 extern "C" const uint8_t kMkwGuestRegion = 0;
+extern "C" const uint8_t kMkwRetroRewindBuild = 0;
 extern "C" uint32_t PPC_Cntlzw(uint32_t value) { return PPC_CntlzwInline(value); }
 
 namespace {

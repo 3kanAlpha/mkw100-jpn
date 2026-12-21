@@ -3,6 +3,7 @@
 // Layout and rationale: runtime/include/guest_abi/array_overflow.h.
 
 #include "guest_abi/array_overflow.h"
+#include "guest_abi/rr_versions.h"
 
 #include "abi_bridge.h"
 #include "guest_function_imports.h"
@@ -28,7 +29,8 @@ const ArrayClass& Class(uint32_t id) {
 
 uint32_t Instance(const ArrayClass& c) {
     if (c.member == kStaticObject) {
-        return c.instanceGlobal;
+        // A static object in Retro Rewind's module (rr_racer_state) moves with the build.
+        return RrVersions::Map(c.instanceGlobal);
     }
     const uint32_t singleton = Memory::Read32(c.instanceGlobal);
     if (c.member < 0 || singleton == 0) {
