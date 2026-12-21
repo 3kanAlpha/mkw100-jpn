@@ -6,20 +6,13 @@ internet. Everything runs on your own PC from your own game files, like the norm
 ## 1. Install the online test version
 
 You need everything from [INSTALL.md](../../INSTALL.md) (WiiCompiled with its build kit, your own
-PAL disc's files, the .NET SDK and Git). Only step 4 changes: download the `online-lockstep` branch.
+PAL disc's files, the .NET SDK and Git). Online play is part of the normal install (`main`) since
+21.12.2026, so a new install follows INSTALL.md as it is.
 
-**New install** (instead of INSTALL.md step 4):
-
-```powershell
-cd D:\Games
-git clone --recurse-submodules -b online-lockstep https://github.com/vinichenzo279-wq/mkw100 mkw100-online
-```
-
-**Already have MKW100 cloned?** Open PowerShell in its folder:
+**Already have MKW100 cloned?** Open PowerShell in its folder and get the newest version:
 
 ```powershell
-git fetch origin
-git switch online-lockstep
+git switch main
 git pull
 git submodule update --init
 ```
