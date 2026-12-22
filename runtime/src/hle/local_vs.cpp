@@ -9,6 +9,7 @@
 #include "hle/teams.h"
 #include "hle/rank_icons.h"
 #include "hle/base_skins.h"
+#include "hle/my_stuff.h"
 #include "hle/mod_build.h"
 #include "hle/netplay.h"
 #include "hle/netplay_vr.h"
@@ -311,6 +312,7 @@ void DrawSettings() {
         RuntimeConfigFile::WriteSetting("local_vs", "diverse_roster", varied ? "true" : "false");
     }
     BaseSkins::DrawSetting();
+    MyStuff::DrawSetting();
     bool all = unlocks.load();
     if (ImGui::Checkbox("All characters, vehicles and cups available", &all)) {
         unlocks = all;
