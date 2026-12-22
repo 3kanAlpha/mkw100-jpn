@@ -74,8 +74,11 @@ struct DVDFileEntry {
     uint32_t size;
     uint32_t discOffsetWords = 0;
     bool isDirectory = false;
-    bool myStuff = false;  // from the My Stuff folder (ApplyMyStuff)
+    bool myStuff = false;  // from the My Stuff folder (ApplyMyStuff, kept by BuildAndPublishRuntimeFst)
 };
+
+// mkw100: host paths of the My Stuff files, to mark them again after the FST rebuild.
+static std::unordered_set<std::string> g_myStuffHostPaths;
 
 // mkw100: one log line the first time the game reads each My Stuff file.
 static void NoteMyStuffRead(const DVDFileEntry& entry) {
@@ -766,7 +769,7 @@ static void ApplyMyStuff(const fs::path& folder) {
                                << " -> " << r.newSize << " bytes)" << std::endl;
         }
         RegisterFileEntry(r.dvdPath, r.hostPath, r.newSize);
-        g_fileEntries.back().myStuff = true;
+        g_myStuffHostPaths.insert(HostPathText(r.hostPath));
     }
     RT_LOG("my-stuff") << HostPathText(folder) << ": " << replacements.size() << " file(s) loaded ("
                        << addedCount << " added); " << unmatched << " file(s) matched nothing" << std::endl;
@@ -903,6 +906,9 @@ static void BuildAndPublishRuntimeFst() {
     for (const DvdFstContract::IndexedEntry& entry : image.entries) {
         indexedEntries.push_back({entry.hostPath, entry.dvdPath, entry.size,
                                   entry.discOffsetWords, entry.isDirectory});
+        indexedEntries.back().myStuff =
+            !g_myStuffHostPaths.empty() && !entry.isDirectory &&
+            g_myStuffHostPaths.count(HostPathText(entry.hostPath)) != 0;
     }
     g_fileEntries = std::move(indexedEntries);
     g_pathToEntry = std::move(image.pathToEntry);

@@ -78,12 +78,16 @@ changes (new files, the switch) apply from the next start.
 - **Tracks that need other code or another slot.** A custom track replaces an existing course file
   and plays in that course's slot, with that slot's music, minimap and name. Tracks that need new
   slots, cups or a distribution's own code (CT-specific objects, KMP features a distribution adds)
-  need the mod. In Retro Rewind, its own tracks are files like `/Race/Course/11.szs`: replace those
-  names (look them up in its `Tracks` folders) to change an RR track.
+  need the mod. In Retro Rewind, its tracks are numbered files (`/Race/Course/0.szs` is the one
+  a race in Luigi Circuit's slot loads, with `/sound/strm/0_N.brstm` as its music): replace those
+  names (look them up in its `Tracks` and `strm` folders) to change an RR track or its music.
 - **Size limits.** The game loads archives into fixed-size heaps. A replacement much bigger than the
   original (high-resolution texture packs, huge tracks) can fail to load or crash; the log shows
   both sizes. Dolphin-style texture packs (PNG files by texture hash) aren't supported: textures
   must be inside the game's own `.szs` archives.
+- **Matching by name reaches a mod's copies too.** Retro Rewind keeps a UI archive per language in
+  folders like `/Acene/UI/`, `/Ccene/UI/`; a flat `Race_E.szs` replaces all of them, as on a Wii.
+  Mirror the path (`MyStuff\Scene\UI\Race_E.szs`) to replace one only.
 - **Music names a mod remaps.** Mods that pick music by track slot (Retro Rewind) don't use the
   disc's course music names for their tracks: name the `.brstm` the way the mod does (its `strm`
   folder, Retro Rewind's My Stuff conventions). Music fast-lap versions are separate files
@@ -96,5 +100,13 @@ changes (new files, the switch) apply from the next start.
 
 ## Tests
 
-Headless 12-racer race, an empty My Stuff folder: hash `fa906b50b69477e8` (unchanged). See the
-commit message for the swap tests.
+Headless 12-racer races (`--race-cpu --race=0x08`) in private stages, 2026-12-22:
+
+| Case | Result |
+|---|---|
+| base, empty folder | `fa906b50b69477e8` (the baseline) |
+| base, switched off (`MKW100_MY_STUFF=0`) | `fa906b50b69477e8`, "My Stuff folder is off" |
+| base, byte-identical copies (course by name, `Race\Common.szs` and `sound\strm\...brstm` by path, `Race_E.szs` in an own folder, a `.txt`, a hidden file, an unknown `.brstm`) | `fa906b50b69477e8`; 6 loaded, 1 added, `.txt` unused, hidden skipped |
+| base, Moo Moo Meadows as `beginner_course.szs` + its music as `n_Circuit32_n.brstm` | `4ce64cb2edbff1a5`, race finished; the game read the course, `Common.szs` and the music from My Stuff |
+| Retro Rewind 6.13.5, empty / off | race finished (RR headless races aren't deterministic: three runs, three hashes) |
+| Retro Rewind, Moo Moo Meadows as `0.szs` + its music as `0_N.brstm`, `Race_E.szs` | race finished; RR's own `0.szs` (1760214 bytes) and `0_N.brstm` replaced, all three read from My Stuff |
