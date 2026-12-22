@@ -39,6 +39,7 @@
 #include "guest_abi/array_overflow.h"
 #include "guest_abi/player_slots.h"
 #include "hle/mod_build.h"
+#include "hle/rr_skins.h"
 #include "guest_function_imports.h"
 #include "local_vs.h"
 #include "memory.h"
@@ -220,6 +221,10 @@ void ArchiveStub(CpuContext* ctx, uint32_t origin) {
 }
 
 } // namespace
+
+uint8_t RrSkins::CpuRaceSkin(uint32_t racer, uint32_t character) {
+    return kCpuSkins && character < kSkinCharacters ? CpuSkin(racer, character) : 0;
+}
 
 extern "C" void RR_ArchiveModels_81832dfc(CpuContext* ctx) {
     if (!KnownRrBuild()) { MKW_GUEST_NEXT(81832DFC)(ctx); return; }
