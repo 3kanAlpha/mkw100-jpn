@@ -21,7 +21,7 @@ enum class Build : uint8_t {
     None = 0,
     V6135 = 1,  // Retro Rewind 6.13.5: the addresses MKW100's sources name
     V6140 = 2,  // Retro Rewind 6.14.0
-    V6143 = 3,  // Retro Rewind 6.14.3
+    V6143 = 3,  // Retro Rewind 6.14.3 (6.14.0's layouts, its code moved)
 };
 inline constexpr size_t kBuildCount = 3;
 
@@ -90,6 +90,9 @@ constexpr uint32_t MapTo(uint32_t a, Build build) {
 }
 
 inline uint32_t Map(uint32_t a) noexcept { return MapTo(a, Current()); }
+
+// 6.14.0 and later: the class layouts 6.14.0 changed (KO::Mgr, Pulsar::System, Outfit C), kept since.
+inline bool Is614Layout() noexcept { return Current() == Build::V6140 || Current() == Build::V6143; }
 
 // The build whose Kamek code digest this is, or None.
 inline Build FromDigest(const uint8_t* sha1) noexcept {

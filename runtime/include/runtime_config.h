@@ -44,6 +44,8 @@ struct RuntimeUserConfig {
     std::optional<std::string> localVsCpuSkins;          // base game: "off", "retro_rewind", "character_expansion"
     std::optional<std::string> skinsRetroRewind;         // [paths] a Retro Rewind Character (or RetroRewind6) folder
     std::optional<std::string> skinsCharacterExpansion;  // [paths] the same from Character Expansion
+    std::optional<bool> localVsMyStuff;                  // replacement files from the My Stuff folder (default true)
+    std::optional<std::string> myStuffFolder;            // [paths] my_stuff: the My Stuff folder (default <exe>/MyStuff)
     std::optional<uint32_t> localVsLaps;                 // 0: the game's 3, else 1..9
     std::optional<uint32_t> localVsCpuDifficulty;        // 0: the rules page, 1..5 Easy..Impossible
     std::optional<uint32_t> localVsVeryHardBoost;        // CPU speed added above Hard (40)
@@ -72,6 +74,13 @@ struct RuntimeUserConfig {
     std::optional<std::string> localVsTeamSizes;         // per colour, "10,0,40,..." (0 = unused)
     std::optional<uint32_t> localVsBattleRed;            // battle past 12: red team size, 0 = even
     std::optional<std::string> localVsBattleTeam;        // battle past 12: "random", "red", "blue"
+    // [netplay]: the in-game online panel's last choices (netplay_panel.cpp)
+    std::optional<std::string> netplayName, netplayJoin;
+    std::optional<uint32_t> netplayCharacter, netplayVehicle, netplayPort, netplayCourse, netplayRacers, netplayDelay;
+    std::optional<uint32_t> netplaySlowPercent, netplaySlowSeconds;  // the host's slow-player drop (0%: off)
+    std::optional<bool> netplayThisPcOnly;
+    std::optional<bool> netplayWatching;  // the host's room shows its races to newcomers
+    std::optional<uint32_t> netplayGpRaces;  // races per friend room GP, as host (1..32; default 4)
     std::optional<bool> widescreen;
     std::optional<bool> forceAspect;
     bool legacyForceAspect = false;
@@ -517,6 +526,8 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
     config.localVsCpuSkins = FindConfigValue<std::string>(document, "local_vs", "cpu_skins");
     config.skinsRetroRewind = FindConfigValue<std::string>(document, "paths", "skins_retro_rewind");
     config.skinsCharacterExpansion = FindConfigValue<std::string>(document, "paths", "skins_character_expansion");
+    config.localVsMyStuff = FindConfigValue<bool>(document, "local_vs", "my_stuff");
+    config.myStuffFolder = FindConfigValue<std::string>(document, "paths", "my_stuff");
     config.localVsLaps = FindConfigUint(document, "local_vs", "laps");
     config.localVsCpuDifficulty = FindConfigUint(document, "local_vs", "cpu_difficulty");
     config.localVsVeryHardBoost = FindConfigUint(document, "local_vs", "very_hard_boost");
@@ -546,6 +557,19 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
     config.localVsTeamSizes = FindConfigValue<std::string>(document, "local_vs", "team_sizes");
     config.localVsBattleRed = FindConfigUint(document, "local_vs", "battle_red");
     config.localVsBattleTeam = FindConfigValue<std::string>(document, "local_vs", "battle_team");
+    config.netplayName = FindConfigValue<std::string>(document, "netplay", "name");
+    config.netplayJoin = FindConfigValue<std::string>(document, "netplay", "join");
+    config.netplayCharacter = FindConfigUint(document, "netplay", "character");
+    config.netplayVehicle = FindConfigUint(document, "netplay", "vehicle");
+    config.netplayPort = FindConfigUint(document, "netplay", "port");
+    config.netplayCourse = FindConfigUint(document, "netplay", "course");
+    config.netplayRacers = FindConfigUint(document, "netplay", "racers");
+    config.netplayDelay = FindConfigUint(document, "netplay", "delay");
+    config.netplaySlowPercent = FindConfigUint(document, "netplay", "slow_kick_percent");
+    config.netplaySlowSeconds = FindConfigUint(document, "netplay", "slow_kick_seconds");
+    config.netplayThisPcOnly = FindConfigValue<bool>(document, "netplay", "this_pc_only");
+    config.netplayWatching = FindConfigValue<bool>(document, "netplay", "watching");
+    config.netplayGpRaces = FindConfigUint(document, "netplay", "gp_races");
     config.widescreen = FindConfigValue<bool>(document, "video", "widescreen");
     config.forceAspect = FindConfigValue<bool>(document, "video", "force_aspect");
     if (!config.forceAspect) {

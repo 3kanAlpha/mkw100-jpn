@@ -17,7 +17,7 @@ public sealed partial class RetroRewindVersions
     public sealed record Build(int Id, string Sha1, int Version, string Name, IReadOnlyList<string>? AllSha1s = null);
 
     /// <summary>The marker combine_pul.py writes into an RR + Item Fever module, then RR's digest.</summary>
-    public const int CombinedMarkerOffset = 0xAFF00;
+    public const int CombinedMarkerOffset = 0xBFF00;
     public static readonly byte[] CombinedMarker = Encoding.ASCII.GetBytes("MKW100 RR+IF v1\0");
 
     private readonly Dictionary<uint, uint>[] _maps;

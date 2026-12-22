@@ -19,9 +19,11 @@ MKW_RR_BUILD(2, 7a4085f280c4260890efc853b6e7aa2036fa4b5f, 614, "Retro Rewind 6.1
 MKW_RR_BUILD(3, bc19e619de7b793f2e8d3132ef93c645a5b7b037, 6141, "Retro Rewind 6.14.3")
 MKW_RR_BUILD(3, 75828b7830094f9efb849c6e044bc4733538cca8, 6141, "Retro Rewind 6.14.3")
 
-// MKW_RR_ADDR(6.13.5, 6.14.0, 6.14.3): matched on the masked code of each Code.pul (relocated words,
+// MKW_RR_ADDR(6.13.5, 6.14.0, 6.14.3): one column per build, in build order; matched on the masked code of each Code.pul (relocated words,
 // branch displacements and lis/addi halves masked), every function entry checked by hand (same
 // prologue after a blr), data addresses paired through the Kamek relocations that point at them.
+// 6.14.3's column is 6.14.0's matched the same way (every listed function lies inside a block of
+// unchanged masked code, so its field offsets are unchanged too). A new build adds a column.
 //
 // Retro Rewind code
 MKW_RR_ADDR(818026FC, 81802874, 81802874)  // kart path builder (rr_skins)
@@ -38,7 +40,7 @@ MKW_RR_ADDR(81809B8C, 8180A7B4, 8180A860)  // BattleRoyale ProcessBalloonElimina
 MKW_RR_ADDR(81809D44, 8180A98C, 8180AA38)  // BattleRoyale FinishSoleActiveUnfinishedPlayer
 MKW_RR_ADDR(8180B308, 8180BF74, 8180C020)  // LapKO EliminationDisplay::Tick
 MKW_RR_ADDR(8180B330, 8180BF9C, 8180C048)  // LapKO EliminationDisplay::RecordRoundElimination
-MKW_RR_ADDR(8180C794, 8180D440, 8180D4EC)  // KO::Mgr::PrepareOfflineVSNextRace (body changed in 6.14.0)
+MKW_RR_ADDR(8180C794, 8180D440, 8180D524)  // KO::Mgr::PrepareOfflineVSNextRace (body changed in 6.14.0)
 MKW_RR_ADDR(8180CA20, 8180D844, 8180D928)  // KO::Mgr::AddRaceStats
 MKW_RR_ADDR(8180D710, 8180EA0C, 8180EAF0)  // KO::Mgr::Update
 MKW_RR_ADDR(8180F990, 81811168, 8181124C)  // LapKO::Mgr::GetPendingKoCount

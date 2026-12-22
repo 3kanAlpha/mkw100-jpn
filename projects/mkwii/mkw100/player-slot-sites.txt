@@ -1061,7 +1061,7 @@
 0x8186A538  profile=retro-rewind build=7a4085f2  # Retro Rewind 6.14.0, Code.pul
 
 # Retro Rewind 6.14.3 (Kamek code SHA-1 bc19e619... PAL / 75828b78... NTSC-J): every
-# `mulli rD, rA, 0xF0` in the module (80 sites, identical across PAL and NTSC-J).
+# `mulli rD, rA, 0xF0` in the module (80 sites: 79 moved from 6.14.0's, 1 new; identical across PAL and NTSC-J).
 0x81805AC8  profile=retro-rewind build=bc19e619  # Retro Rewind 6.14.3, Code.pul
 0x81805B14  profile=retro-rewind build=bc19e619  # Retro Rewind 6.14.3, Code.pul
 0x81806F1C  profile=retro-rewind build=bc19e619  # Retro Rewind 6.14.3, Code.pul
