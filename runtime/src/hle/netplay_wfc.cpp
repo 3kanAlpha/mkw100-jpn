@@ -19,6 +19,7 @@
 #include "hle/custom_messages.h"
 
 #include "abi_bridge.h"
+#include "guest_abi/guest_region.h"
 #include "guest_function_imports.h"
 #include "memory.h"
 #include "recomp_mod_loader.h"
@@ -42,16 +43,16 @@ extern "C" void OS__GetTime_HLE(CpuContext* ctx);  // os_time.cpp
 
 namespace NetplayWfcImpl {
 
-constexpr uint32_t kController = 0x809C20D8;       // RKNet::Controller*
+const uint32_t kController = MKW_GADDR(809C20D8);  // RKNet::Controller*
 constexpr uint32_t kControllerState = 0x28;        // ConnectionState
 constexpr uint32_t kControllerShutdown = 0x2755;   // bool: shut down on the next main loop
 constexpr uint32_t kControllerVr = 0x2764, kControllerBr = 0x2768;
 constexpr uint32_t kStateShutdown = 0, kStateIdle = 5;
-constexpr uint32_t kSectionMgr = 0x809C1E38;       // SectionMgr*: the current section at +0
+const uint32_t kSectionMgr = MKW_GADDR(809C1E38);  // SectionMgr*: the current section at +0
 constexpr uint32_t kSectionActivePages = 0x354, kSectionLayerCount = 0x37C;  // Section
 constexpr uint32_t kPageId = 0x4;                  // Page
 constexpr uint32_t kSectionWifi = 0x55;            // SECTION_P1_WIFI
-constexpr uint32_t kSaveManager = 0x809BD748;      // RKSYS::Mgr* (SaveDataManager)
+const uint32_t kSaveManager = MKW_GADDR(809BD748); // RKSYS::Mgr* (SaveDataManager)
 constexpr uint32_t kSaveManagerBusy = 0x25000;     // bool: a load or save runs
 constexpr uint32_t kSectionParams = 0x98;          // SectionMgr: SectionParams*
 constexpr uint32_t kLocalPlayerMiis = 0x238;       // SectionParams: MiiGroup localPlayerMiis
@@ -87,8 +88,8 @@ constexpr uint32_t kFriendStatusTable = 0x25EC;     // RKNet::Controller: Friend
 constexpr uint32_t kSubConnectionCount = 0x8, kSubPlayerCount = 0xC, kSubAvailableAids = 0x10;
 constexpr uint32_t kSubDirectAids = 0x14, kSubGroupId = 0x18, kSubLocalPlayers = 0x20, kSubLocalAid = 0x21;
 constexpr uint32_t kSubHostAid = 0x22, kSubUserData = 0x23, kSubSuspended = 0x53;
-constexpr uint32_t kUserHandler = 0x809C2108, kRh1Handler = 0x809C2118, kAidMask = 0x809C1F50;
-constexpr uint32_t kSelectHandler = 0x809C2100;    // RKNet::SELECTHandler*
+const uint32_t kUserHandler = MKW_GADDR(809C2108), kRh1Handler = MKW_GADDR(809C2118), kAidMask = MKW_GADDR(809C1F50);
+const uint32_t kSelectHandler = MKW_GADDR(809C2100);    // RKNet::SELECTHandler*
 constexpr uint32_t kSelectOwnCharacter = 28, kSelectOwnVehicle = 29;  // its send packet: local player 0's racer
 constexpr uint32_t kSelectOwnVote = 30;            // s8: local player 0's course vote (-1 random)
 constexpr uint8_t kSelectNoVote = 0x43;             // a course vote not given yet
@@ -226,7 +227,7 @@ void TestFrame(CpuContext* ctx, uint32_t section) {
 // game: the packet at +0x2C60, the sender's aid at +0x2C64, the sequence at +0x2AF8.
 constexpr uint32_t kPageFriendRoomManager = 0x9C, kPageFriendRoom = 0x9D;
 constexpr uint32_t kPageGlobeSearch = 0x8F;  // Worldwide's search page (the globe)
-constexpr uint32_t kRoomHandler = 0x809C20E0;
+const uint32_t kRoomHandler = MKW_GADDR(809C20E0);
 constexpr uint32_t kRoomRecvPackets = 0x38;     // ROOMHandler: the packet received from each aid (u32)
 constexpr uint32_t kManagerSequence = 0x2AF8, kManagerOwnPacket = 0x2C60, kManagerOwnAid = 0x2C64;
 uint32_t CurrentSub(uint32_t controller);
@@ -981,7 +982,7 @@ void RoomHelpRefresh(CpuContext* ctx, uint32_t page, uint32_t bmg) {
     ctx->gpr[3] = page + kFriendRoomHelp;
     ctx->gpr[4] = bmg;  // the hook below puts this game's text in, if it has one
     ctx->gpr[5] = 0;
-    InvokeIndirectCpu(0x807E9A38, ctx);
+    InvokeIndirectCpu(MKW_GADDR(807E9A38), ctx);
     *ctx = saved;
 }
 
@@ -1224,7 +1225,7 @@ void RoomOthersBubbleFrame(uint32_t bubble) {
 // code, 3 profile id) and bit 13 "buddy" (the friend added you back; DWC::IsBuddyFriendData needs
 // type 3 and it). FriendMgr+0x204 is DWC's roster, which FriendCodesController::SaveMgrToRKSYS copies
 // into the licence when the controller's friendsListIsChanged (+0x2754) is set.
-constexpr uint32_t kFriendMgr = 0x809C2110;            // RKNet::FriendMgr*
+const uint32_t kFriendMgr = MKW_GADDR(809C2110);            // RKNet::FriendMgr*
 constexpr uint32_t kFriendMgrUserData = 0x1C;          // DWC::AccUserData (0x40 bytes)
 constexpr uint32_t kFriendMgrDwcUserData = 0x5C;       // DWC::AccUserData, DWC's copy
 constexpr uint32_t kFriendMgrDwcFriends = 0x204;       // DWC::AccFriendData[30], DWC's roster
@@ -1266,7 +1267,7 @@ std::string FriendCodeText(uint64_t code) {
 // +0x36): DWC user data at +0x8FB8 (0x40 bytes) and the roster at +0x8E50 (30 x 12 bytes), which
 // RKNet::FriendMgr::ReadDataFromRKSYS (0x806632FC) loads into both its copies.
 constexpr uint32_t kLicenses = 0x38, kLicenseSize = 0x93F0, kLicenseDwcUserData = 0x8FB8, kLicenseFriends = 0x8E50;
-constexpr uint32_t kMenuData = 0x809C1E38;  // its +0x90: RKSYSRequester
+const uint32_t kMenuData = MKW_GADDR(809C1E38);  // its +0x90: RKSYSRequester
 constexpr uint32_t kMenuDataRequester = 0x90;
 
 uint32_t CurrentLicense() {
@@ -2204,9 +2205,9 @@ namespace {
 constexpr uint32_t kPageSelectStageMgr = 0x90;  // SELECTStageMgr: PlayerInfo infos[] at +0x1F4 (0xC each)
 constexpr uint32_t kStageMgrInfos = 0x1F4;      // PlayerInfo: aid +0, hudSlotId +1, vr +8 (0xFFFF: none)
 constexpr uint32_t kVrPageControls = 0x7B8, kVrPageControlSize = 0x174;  // Pages::VR: vrControls[12]
-constexpr uint32_t kPanePoint = 0x8089991C, kPanePointShadow = 0x80899924;  // "point_2", "point_sha_2"
+constexpr uint32_t kPanePointPal = 0x8089991C, kPanePointShadowPal = 0x80899924;  // "point_2", "point_sha_2"
 constexpr uint32_t kVrNumberMessage = 5105;     // the VR page's number message (FillVRControl)
-constexpr uint32_t kPaneScore = 0x808AF418;     // "score" (WFC records)
+constexpr uint32_t kPaneScorePal = 0x808AF418;  // "score" (WFC records)
 constexpr uint32_t kRecordsVrMessage = 0x2052;  // WFC records row 0: VR
 
 // LayoutUIControl::SetTextBoxMessage(control, pane, bmg, info) with intToPass[0] = value; the
@@ -2239,7 +2240,7 @@ void VrPageRow(uint32_t page, uint32_t index, uint32_t player, uint32_t team, ui
 namespace {
 constexpr uint32_t kOthersFlipFrames = 180;
 constexpr uint32_t kStageMgrMiiGroup = 0x290;  // SELECTStageMgr: MiiGroup (12, index playerId)
-constexpr uint32_t kPaneCharaIcon = 0x808998F9, kPaneCharaIconShadow = 0x80899904, kPaneMiiName = 0x80899913;
+constexpr uint32_t kPaneCharaIconPal = 0x808998F9, kPaneCharaIconShadowPal = 0x80899904, kPaneMiiNamePal = 0x80899913;
 constexpr uint32_t kMiiNameMessage = 9501;
 constexpr uint32_t kGlobeLocalPlayers = 0x18C;
 constexpr uint32_t kGlobePlayers = 0x304, kGlobePlayerSize = 0x1B8, kGlobeMiiGroup = 0x1A8, kGlobeMiiIndex = 0x1AC;
@@ -2335,20 +2336,20 @@ void ShowVrRow(CpuContext* ctx, uint32_t page, uint32_t row, uint32_t group, uin
     ShowVrRowOn(ctx, page + kVrPageControls + row * kVrPageControlSize, group, k, vr);
 }
 void ShowVrRowOn(CpuContext* ctx, uint32_t control, uint32_t group, uint32_t k, uint32_t vr) {
-    CallSetMiiPane(ctx, control, kPaneCharaIcon, group, k);
-    CallSetMiiPane(ctx, control, kPaneCharaIconShadow, group, k);
+    CallSetMiiPane(ctx, control, GuestRegion::Translate(kPaneCharaIconPal), group, k);
+    CallSetMiiPane(ctx, control, GuestRegion::Translate(kPaneCharaIconShadowPal), group, k);
     // The name: BMG 9501 with the Mii in the Text::Info (as FillVRControl).
     const CpuContext saved = *ctx;
     const uint32_t info = (saved.gpr[1] - 0x200) & ~0xFu;
     for (uint32_t i = 0; i < 0xC4; i += 4) Memory::Write32(info + i, 0);
     Memory::Write32(info + 0x48, OthersMii(group, k));
     ctx->gpr[1] = info - 0x80;
-    ctx->gpr[3] = control; ctx->gpr[4] = kPaneMiiName; ctx->gpr[5] = kMiiNameMessage; ctx->gpr[6] = info;
+    ctx->gpr[3] = control; ctx->gpr[4] = GuestRegion::Translate(kPaneMiiNamePal); ctx->gpr[5] = kMiiNameMessage; ctx->gpr[6] = info;
     InvokeIndirectCpu(MKW_GADDR(8063DCBC), ctx);
     *ctx = saved;
     if (vr != 0) {
-        SetNumber(ctx, control, kPanePoint, kVrNumberMessage, vr);
-        SetNumber(ctx, control, kPanePointShadow, kVrNumberMessage, vr);
+        SetNumber(ctx, control, GuestRegion::Translate(kPanePointPal), kVrNumberMessage, vr);
+        SetNumber(ctx, control, GuestRegion::Translate(kPanePointShadowPal), kVrNumberMessage, vr);
     }
 }
 
@@ -2382,10 +2383,11 @@ void MakeGlobeExtra(CpuContext* ctx, uint32_t page);
 // The bubble's Mii panes, as RandomMatchingPlayer::SetMii 0x80607B58 sets them (chara,
 // chara_light_01, chara_light_02) but without the sound it ends with (UIControl::PlaySound): every
 // turn played the appearing sound again (user play-test, 09.12.2026).
-constexpr uint32_t kPaneChara = 0x80896F83, kPaneCharaLight1 = 0x80896F89, kPaneCharaLight2 = 0x80896F98;
+constexpr uint32_t kPaneCharaPal = 0x80896F83, kPaneCharaLight1Pal = 0x80896F89, kPaneCharaLight2Pal = 0x80896F98;
 void CallGlobeSetMii(CpuContext* ctx, uint32_t bubble) {
     const uint32_t group = Memory::Read32(bubble + kGlobeMiiGroup), index = Memory::Read32(bubble + kGlobeMiiIndex);
-    for (const uint32_t pane : {kPaneChara, kPaneCharaLight1, kPaneCharaLight2}) CallSetMiiPane(ctx, bubble, pane, group, index);
+    for (const uint32_t pane : {kPaneCharaPal, kPaneCharaLight1Pal, kPaneCharaLight2Pal})
+        CallSetMiiPane(ctx, bubble, GuestRegion::Translate(pane), group, index);
 }
 
 bool GlobeBubbleShowing(CpuContext* ctx, uint32_t bubble) {
@@ -2450,7 +2452,7 @@ constexpr uint32_t kVoteRows = 0x4C8, kVoteRowSize = 376;
 constexpr uint32_t kVoteRowOfPlayer = 0x1668;  // s32[12]
 constexpr uint32_t kVoteCounter = 0x354;
 constexpr uint32_t kVoteCounterMessage = 2009, kRandomCourseMessage = 4353;
-constexpr uint32_t kVotePaneCharaIcon = 0x80899236, kVotePaneCharaIconShadow = 0x80899241;
+constexpr uint32_t kVotePaneCharaIconPal = 0x80899236, kVotePaneCharaIconShadowPal = 0x80899241;
 constexpr uint32_t kStageMgrPlayerCount = 0x284;
 constexpr uint32_t kSelectPhase = 61, kSelectWinnerAid = 62;
 constexpr uint8_t kSelectPhaseDecided = 2;  // GetWinningCourse / GetWinningVoter answer from then on
@@ -2499,8 +2501,8 @@ void ShowVoteRow(CpuContext* ctx, uint32_t page, uint32_t row, uint32_t group, u
     ctx->gpr[3] = control; ctx->gpr[4] = VoteCourseMessage(course); ctx->gpr[5] = 0;
     MKW_GUEST_FUNC(8063DDB4)(ctx);  // LayoutUIControl::SetMessageAll
     *ctx = saved;
-    CallSetMiiPane(ctx, control, kVotePaneCharaIcon, group, k);
-    CallSetMiiPane(ctx, control, kVotePaneCharaIconShadow, group, k);
+    CallSetMiiPane(ctx, control, GuestRegion::Translate(kVotePaneCharaIconPal), group, k);
+    CallSetMiiPane(ctx, control, GuestRegion::Translate(kVotePaneCharaIconShadowPal), group, k);
 }
 
 void SetVoteCounter(CpuContext* ctx, uint32_t page, uint32_t voted, uint32_t total) {
@@ -2921,8 +2923,8 @@ extern "C" void Netplay_FillVrControl_8064ab08(CpuContext* ctx) {
     else if (slot == 0 && aid < NetplayLobby::kMaxAids) vr = NetplayLobby::Current().vr[aid];
     if (vr == 0) return;  // keep the stock number (a game of an older lobby, a second local player)
     const uint32_t control = page + kVrPageControls + index * kVrPageControlSize;
-    SetNumber(ctx, control, kPanePoint, kVrNumberMessage, vr);
-    SetNumber(ctx, control, kPanePointShadow, kVrNumberMessage, vr);
+    SetNumber(ctx, control, GuestRegion::Translate(kPanePointPal), kVrNumberMessage, vr);
+    SetNumber(ctx, control, GuestRegion::Translate(kPanePointShadowPal), kVrNumberMessage, vr);
     static uint32_t logged = 0;
     if (logged < 24) {
         ++logged;
@@ -2939,7 +2941,7 @@ extern "C" void Netplay_FillWfcRecords_8085fc0c(CpuContext* ctx) {
     if (row != 0 || !control) return;
     const uint32_t vr = Netplay::OwnVr();
     if (vr <= 9999) return;  // the licence's own number is right
-    SetNumber(ctx, control, kPaneScore, kRecordsVrMessage, vr);
+    SetNumber(ctx, control, GuestRegion::Translate(kPaneScorePal), kRecordsVrMessage, vr);
     RT_LOGF("netplay", "vr: WFC records show VR %u\n", vr);
 }
 REGISTER_NATIVE_WRAPPER_AS(0x8085FC0C, Netplay_FillWfcRecords_8085fc0c, "Netplay_FillWfcRecords_8085fc0c");
@@ -2948,7 +2950,7 @@ REGISTER_NATIVE_WRAPPER_AS(0x8085FC0C, Netplay_FillWfcRecords_8085fc0c, "Netplay
 // puts the licence's u16 VR on its VS button in OnInit (message 4202, the call returning to
 // 0x8064C37C); the full VR replaces it there (the user's play-test: 5000 there, 250000 on the VR page).
 extern "C" void Netplay_SetTextBoxMessage_8063dcbc(CpuContext* ctx) {
-    if (uint32_t(ctx->lr) == 0x8064C37Cu && ctx->gpr[5] == 4202 && Netplay::WfcMenus()) {
+    if (GuestRegion::Is<0x8064C37C>(uint32_t(ctx->lr)) && ctx->gpr[5] == 4202 && Netplay::WfcMenus()) {
         const uint32_t info = ctx->gpr[6];
         const uint32_t vr = Netplay::OwnVr();
         if (info && vr != Memory::Read32(info)) {
@@ -3193,7 +3195,7 @@ void VrRowAnim(CpuContext* ctx, uint32_t control, uint32_t group, uint32_t anim)
     ctx->gpr[1] = saved.gpr[1] - 0x80;
     ctx->gpr[3] = groups + group * 68;
     ctx->gpr[4] = anim;
-    ctx->fpr[1].d = ReadF(0x808998A8);  // the page's start frame
+    ctx->fpr[1].d = ReadF(GuestRegion::Translate(0x808998A8u));  // the page's start frame
     MKW_GUEST_FUNC(8063C91C)(ctx);  // AnimationGroup::PlayAnimationAtFrame
     *ctx = saved;
 }
@@ -3203,7 +3205,8 @@ void VrRowAnim(CpuContext* ctx, uint32_t control, uint32_t group, uint32_t anim)
 // teams; Others carry no team, so the new rows show none) and the label under the number, pts_2 /
 // pts_sha_2 (BMG 9700 "Race Rating", 9701 for a battle's rating), SetPaneVisible 0x8063E54C and
 // SetMessage 0x8063DCBC. The names are the page's own strings (checked before use).
-constexpr uint32_t kVrPaneRed = 0x80899940, kVrPaneBlue = 0x80899949, kVrPaneLabel = 0x80899930, kVrPaneLabelShadow = 0x80899936;
+constexpr uint32_t kVrPaneRedPal = 0x80899940, kVrPaneBluePal = 0x80899949, kVrPaneLabelPal = 0x80899930,
+                   kVrPaneLabelShadowPal = 0x80899936;
 constexpr uint32_t kVrLabelRace = 9700, kVrLabelBattle = 9701;
 bool GuestNameIs(uint32_t address, const char* name) {
     for (uint32_t i = 0;; ++i) {
@@ -3212,8 +3215,12 @@ bool GuestNameIs(uint32_t address, const char* name) {
     }
 }
 void VrRowLooks(CpuContext* ctx, uint32_t row, uint32_t label) {
-    static const bool names = GuestNameIs(kVrPaneRed, "red_null") && GuestNameIs(kVrPaneBlue, "blue_null") &&
-                              GuestNameIs(kVrPaneLabel, "pts_2") && GuestNameIs(kVrPaneLabelShadow, "pts_sha_2");
+    const uint32_t paneRed = GuestRegion::Translate(kVrPaneRedPal);
+    const uint32_t paneBlue = GuestRegion::Translate(kVrPaneBluePal);
+    const uint32_t paneLabel = GuestRegion::Translate(kVrPaneLabelPal);
+    const uint32_t paneLabelShadow = GuestRegion::Translate(kVrPaneLabelShadowPal);
+    static const bool names = GuestNameIs(paneRed, "red_null") && GuestNameIs(paneBlue, "blue_null") &&
+                              GuestNameIs(paneLabel, "pts_2") && GuestNameIs(paneLabelShadow, "pts_sha_2");
     static bool logged = false;
     if (!logged) {
         logged = true;
@@ -3222,13 +3229,13 @@ void VrRowLooks(CpuContext* ctx, uint32_t row, uint32_t label) {
     }
     if (!names) return;
     const CpuContext saved = *ctx;
-    for (const uint32_t pane : {kVrPaneRed, kVrPaneBlue}) {
+    for (const uint32_t pane : {paneRed, paneBlue}) {
         ctx->gpr[1] = saved.gpr[1] - 0x80;
         ctx->gpr[3] = row; ctx->gpr[4] = pane; ctx->gpr[5] = 0;
         InvokeIndirectCpu(MKW_GADDR(8063E54C), ctx);  // LayoutUIControl::SetPaneVisible
         *ctx = saved;
     }
-    for (const uint32_t pane : {kVrPaneLabel, kVrPaneLabelShadow}) {
+    for (const uint32_t pane : {paneLabel, paneLabelShadow}) {
         ctx->gpr[1] = saved.gpr[1] - 0x80;
         ctx->gpr[3] = row; ctx->gpr[4] = pane; ctx->gpr[5] = label; ctx->gpr[6] = 0;
         InvokeIndirectCpu(MKW_GADDR(8063DCBC), ctx);  // LayoutUIControl::SetMessage
@@ -3243,7 +3250,8 @@ void MakeVrExtra(CpuContext* ctx, uint32_t page) {
     const uint32_t area = (saved.gpr[1] - 0x300) & ~0xFu;
     const uint32_t loader = area, variant = area + 0x40, anims = area + 0x60;
     char format[16] = {};
-    for (uint32_t i = 0; i + 1 < sizeof format; ++i) format[i] = char(Memory::Read8(0x808998D4 + i));
+    const uint32_t formatAddr = GuestRegion::Translate(0x808998D4u);
+    for (uint32_t i = 0; i + 1 < sizeof format; ++i) format[i] = char(Memory::Read8(formatAddr + i));
     {  // one integer conversion, nothing else (it goes to the host's snprintf)
         const char* percent = std::strchr(format, '%');
         const bool ok = percent && !std::strchr(percent + 1, '%') && std::strspn(percent + 1, "0123456789") < 3 &&
@@ -3269,9 +3277,14 @@ void MakeVrExtra(CpuContext* ctx, uint32_t page) {
         char name[16];
         std::snprintf(name, sizeof name, format, int(k));  // the page's own format ("...%d"): row k's place
         for (uint32_t i = 0; i < sizeof name; ++i) Memory::Write8(variant + i, uint8_t(name[i]));
-        for (uint32_t i = 0; i < 48; i += 4) Memory::Write32(anims + i, Memory::Read32(0x80899878 + i));
+        const uint32_t animsTableAddr = GuestRegion::Translate(0x80899878u);
+        for (uint32_t i = 0; i < 48; i += 4) Memory::Write32(anims + i, Memory::Read32(animsTableAddr + i));
         ctx->gpr[1] = area - 0x80;
-        ctx->gpr[3] = loader; ctx->gpr[4] = 0x808998DF; ctx->gpr[5] = 0x808998E7; ctx->gpr[6] = variant; ctx->gpr[7] = anims;
+        ctx->gpr[3] = loader;
+        ctx->gpr[4] = GuestRegion::Translate(0x808998DFu);
+        ctx->gpr[5] = GuestRegion::Translate(0x808998E7u);
+        ctx->gpr[6] = variant;
+        ctx->gpr[7] = anims;
         MKW_GUEST_FUNC(805C2C60)(ctx);  // ControlLoader::Load(dir, file, variant, anims)
         *ctx = saved;
         VrRowAnim(ctx, row, 0, 0);
@@ -3369,8 +3382,9 @@ bool HudSpeedoInitControlGroup(CpuContext* ctx);
 extern "C" void Netplay_MoreControls_8060245c(CpuContext* ctx) {
     if (HudSpeedoInitControlGroup(ctx)) return;
     if (Netplay::WfcMenus()) {
-        if (ctx->lr == 0x80608344u && ctx->gpr[4] == kGlobeStockControls) ctx->gpr[4] += kGlobeExtra;
-        if (ctx->lr == 0x8064A620u && ctx->gpr[4] == kVrStockControls) ctx->gpr[4] += kVrExtra;
+        const uint32_t lr = uint32_t(ctx->lr);
+        if (GuestRegion::Is<0x80608344>(lr) && ctx->gpr[4] == kGlobeStockControls) ctx->gpr[4] += kGlobeExtra;
+        if (GuestRegion::Is<0x8064A620>(lr) && ctx->gpr[4] == kVrStockControls) ctx->gpr[4] += kVrExtra;
     }
     MKW_GUEST_NEXT(8060245C)(ctx);
 }

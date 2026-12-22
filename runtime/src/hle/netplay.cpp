@@ -75,14 +75,14 @@ constexpr NetplaySocket kNetplayNoSocket = NetplayWire::kNoSocket;
 using NetplayKind = NetplayWire::Kind;
 using NetplayHeader = NetplayWire::Header;
 
-constexpr uint32_t kNetplayRaceinfoGlobal = 0x809BD730;  // Raceinfo*: RaceinfoPlayer** at +0xC
+const uint32_t kNetplayRaceinfoGlobal = MKW_GADDR(809BD730);  // Raceinfo*: RaceinfoPlayer** at +0xC
 constexpr uint32_t kNetplayRaceinfoPlayers = 0xC;
 constexpr uint32_t kNetplayRaceinfoFrames = 0x20;        // u32 race frames
 constexpr uint32_t kNetplayRaceinfoStage = 0x28;         // u32: 1 countdown, 2 race, 3-4 finished
 constexpr uint32_t kNetplayStageCountdown = 1;
 constexpr uint32_t kNetplayStageRace = 2;
 constexpr uint32_t kNetplayPlayerHolder = 0x48;          // RaceinfoPlayer: Input::ControllerHolder*
-constexpr uint32_t kNetplayInputManager = 0x809BD70C;    // Input::Manager*: realControllerHolders[4] at +0x4
+const uint32_t kNetplayInputManager = MKW_GADDR(809BD70C);    // Input::Manager*: realControllerHolders[4] at +0x4
 constexpr uint32_t kNetplayRealHolders = 0x4;
 // ControllerHolder: inputStates[2] at +0x28 (current, previous), each an Input::State of 0x18 bytes
 // with its vtable first, so the data is the 0x14 bytes after it.
@@ -186,7 +186,7 @@ std::vector<uint64_t> g_netplaySlotWaitUs;
 std::chrono::steady_clock::time_point g_netplayNoteAt{};
 uint8_t g_netplayRace = 0;  // through a host: the room's race number (Start gives it)
 
-constexpr uint32_t kNetplaySectionMgr = 0x809C1E38;  // SectionMgr*: curSection at +0 (its id at +0)
+const uint32_t kNetplaySectionMgr = MKW_GADDR(809C1E38);  // SectionMgr*: curSection at +0 (its id at +0)
 constexpr uint32_t kNetplaySectionMainMenuFirst = 0x3F, kNetplaySectionMainMenuLast = 0x43;
 constexpr uint32_t kNetplaySectionMainMenu = 0x41;   // SECTION_MAIN_MENU_FROM_MENU
 constexpr uint32_t kNetplaySectionWifi1 = 0x55, kNetplaySectionWifi2 = 0x5A;  // the menus' online buttons
@@ -871,7 +871,7 @@ void NetplayProbe(CpuContext* ctx, uint32_t frame) {
     if (frame % 300 == 120 && give >= 0) {
         // Before the fakes' tap at 150: a remote human's item gone already was used by something else
         // (the AI's item logic).
-        const uint32_t im = Memory::Read32(0x809C3618);
+        const uint32_t im = Memory::Read32(MKW_GADDR(809C3618));
         if (!NetplayGuestRam(im)) return;
         const uint32_t players = Memory::Read32(im + 0x14);
         uint32_t early = 0, total = 0;
@@ -884,11 +884,12 @@ void NetplayProbe(CpuContext* ctx, uint32_t frame) {
         return;
     }
     if (frame % 300 != 0) return;
-    const uint32_t manager = Memory::Read32(0x809C3618);  // Item::Manager::sInstance
+    const uint32_t manager = Memory::Read32(MKW_GADDR(809C3618));  // Item::Manager::sInstance
     if (!NetplayGuestRam(manager)) return;
     const uint32_t count = Memory::Read8(manager + 0x10);
     const uint32_t items = Memory::Read32(manager + 0x14);  // Item::Player[count], 0x248 each
-    const uint32_t karts = NetplayGuestRam(Memory::Read32(0x809C18F8)) ? Memory::Read32(Memory::Read32(0x809C18F8) + 0x20) : 0;
+    const uint32_t kartMgr = Memory::Read32(MKW_GADDR(809C18F8));
+    const uint32_t karts = NetplayGuestRam(kartMgr) ? Memory::Read32(kartMgr + 0x20) : 0;
     if (!NetplayGuestRam(items)) return;
     given.resize(count, 0);
     uint32_t used[3] = {}, had[3] = {};  // slot 0's racer, the other humans, CPUs (the same on every client)
@@ -915,14 +916,14 @@ void NetplayProbe(CpuContext* ctx, uint32_t frame) {
         if (give < 0 || frame < 600 || held != 0x14 || r >= giveRacers) continue;
         const CpuContext saved = *ctx;
         ctx->gpr[3] = uint32_t(give);
-        InvokeIndirectCpu(0x80799BE8, ctx);  // Item::Manager::IsThereCapacityForItem
+        InvokeIndirectCpu(MKW_GADDR(80799BE8), ctx);  // Item::Manager::IsThereCapacityForItem
         const bool room = (ctx->gpr[3] & 0xFF) != 0;
         *ctx = saved;
         if (!room) continue;
         ctx->gpr[3] = item + 0x88;
         ctx->gpr[4] = uint32_t(give);
         ctx->gpr[5] = 0;
-        InvokeIndirectCpu(0x807BC940, ctx);  // Item::PlayerInventory::SetItem
+        InvokeIndirectCpu(MKW_GADDR(807BC940), ctx);  // Item::PlayerInventory::SetItem
         *ctx = saved;
         given[r] = Memory::Read32(item + 0x88 + 4) == uint32_t(give);
     }
@@ -940,7 +941,7 @@ void NetplayProbe(CpuContext* ctx, uint32_t frame) {
 // human has finished. LocalVs::PollFinishNow ends it for everyone 30 s after the leader or at 5:00,
 // as online. Every client sees the same race, so every client ends it at the same race frame.
 constexpr uint32_t kNetplayCanRaceEnd = 0x819FF200;  // a free native address (insane_kart_sd.cpp uses 0x819FF1xx)
-constexpr uint32_t kNetplayVsCanRaceEnd = 0x80536054;
+const uint32_t kNetplayVsCanRaceEnd = MKW_GADDR(80536054);
 
 void NetplayPatchRaceEnd(uint32_t raceinfo) {
     static uint32_t patched = 0;
@@ -2025,15 +2026,10 @@ bool NetplayRngLogFrame(uint32_t& frame) {
 // callers were left alone: every course (VS) and arena (balloon, coin) stayed in sync with each game
 // showing its own racer (sweep 08.12.2026). MKW100_NETPLAY_TEST_CLIP finds the next one.
 static bool NetplayClipForced(uint32_t lr) {
-    switch (lr) {
-    case 0x80881E5Cu:  // the coin manager's respawn
-    case 0x80875DD8u:  // vtable 0x808DC774's part state
-    case 0x8087AD84u:  // vtable 0x808DC774's Calc
-    case 0x8087ADACu:
-        return true;
-    default:
-        return false;
-    }
+    return GuestRegion::Is<0x80881E5C>(lr) ||  // the coin manager's respawn
+           GuestRegion::Is<0x80875DD8>(lr) ||  // vtable 0x808DC774's part state
+           GuestRegion::Is<0x8087AD84>(lr) ||  // vtable 0x808DC774's Calc
+           GuestRegion::Is<0x8087ADAC>(lr);
 }
 
 extern "C" void Netplay_ObjectGetClipInfo_8067da54(CpuContext* ctx) {
@@ -2075,7 +2071,7 @@ REGISTER_NATIVE_WRAPPER_AS(0x8067DA54, Netplay_ObjectGetClipInfo_8067da54, "Netp
 // (f7-coin, coin-a..c; with every game showing racer 0 it stayed in sync, coin-b). In netplay races
 // those two calls draw from a generator of this game's own instead: animations are presentation.
 bool NetplayPresentationDraw(uint32_t lr) {
-    return g_netplayRequested && (lr == 0x807CB888u || lr == 0x807C6BB0u);
+    return g_netplayRequested && (GuestRegion::Is<0x807CB888>(lr) || GuestRegion::Is<0x807C6BB0>(lr));
 }
 
 uint32_t NetplayPresentationRandom() {
@@ -2112,8 +2108,8 @@ extern "C" void Netplay_KillerActivate_8059b7b8(CpuContext* ctx) {
     const uint32_t killer = ctx->gpr[3];
     MKW_GUEST_NEXT(8059B7B8)(ctx);
     if (!g_netplayRequested || !NetplayGuestRam(killer)) return;
-    const uint32_t manager = Memory::Read32(0x809C18F8);  // Kart::Manager
-    const uint32_t raceinfo = Memory::Read32(0x809BD730);
+    const uint32_t manager = Memory::Read32(MKW_GADDR(809C18F8));  // Kart::Manager
+    const uint32_t raceinfo = Memory::Read32(MKW_GADDR(809BD730));
     if (!NetplayGuestRam(manager) || !NetplayGuestRam(raceinfo)) return;
     const uint32_t karts = Memory::Read8(manager + 0x24);
     if (karts <= 12) return;
@@ -2143,7 +2139,7 @@ extern "C" void Netplay_RandomNextLimited_805555cc(CpuContext* ctx) {
     }
     MKW_GUEST_NEXT(805555CC)(ctx);
     // SELECTHandler::DecideTrack's draw of the vote's winner: players past 12 (netplay_wfc.cpp).
-    if (lr == 0x80661DDCu) NetplayVotePick(ctx, limit);
+    if (GuestRegion::Is<0x80661DDC>(lr)) NetplayVotePick(ctx, limit);
     if (uint32_t frame = 0; NetplayRngLogFrame(frame)) {
         std::fprintf(stderr, "[rng] f%u limited %u this %08X lr %08X -> %u\n", frame, limit, self, lr, ctx->gpr[3]);
     }
@@ -2177,7 +2173,7 @@ void NetplayKartDump(uint32_t raceinfo, uint32_t frame) {
     }();
     if (!on || !raceinfo || frame < from || frame > to) return;
     const auto pointerLike = [](uint32_t v) { return (v >= 0x80000000u && v < 0x81800000u) || (v >= 0x90000000u && v < 0x94000000u); };
-    const uint32_t manager = Memory::Read32(0x809C18F8);
+    const uint32_t manager = Memory::Read32(MKW_GADDR(809C18F8));
     const uint32_t karts = NetplayGuestRam(manager) ? Memory::Read32(manager + 0x20) : 0;
     if (!NetplayGuestRam(karts)) return;
     const uint32_t count = Memory::Read8(manager + 0x24);
@@ -2209,7 +2205,7 @@ void NetplayKartDump(uint32_t raceinfo, uint32_t frame) {
             std::snprintf(text, sizeof(text), " %08X", hash);
             line += text;
         }
-        const uint32_t items = Memory::Read32(0x809C3618);  // Item::Manager::sInstance
+        const uint32_t items = Memory::Read32(MKW_GADDR(809C3618));  // Item::Manager::sInstance
         if (NetplayGuestRam(items) && racer < Memory::Read8(items + 0x10)) {
             const uint32_t inventory = Memory::Read32(items + 0x14) + racer * 0x248 + 0x88;  // Item::Player +0x88
             if (NetplayGuestRam(inventory)) {
@@ -2247,7 +2243,7 @@ void NetplayKartDump(uint32_t raceinfo, uint32_t frame) {
     }
     // The race camera manager's live view bytes (+0x24..+0x27: +0x25 live view on, +0x27 the racer it
     // follows) and its camera count: gameplay code that asks "is this kart the one on screen" reads them.
-    const uint32_t cameras = Memory::Read32(0x809C19B8);
+    const uint32_t cameras = Memory::Read32(MKW_GADDR(809C19B8));
     if (NetplayGuestRam(cameras))
         std::fprintf(stderr, "[kart-cam] f%u b24 %08X n %u/%u\n", frame, Memory::Read32(cameras + 0x24), Memory::Read32(cameras + 0x1C),
                      Memory::Read32(cameras + 0x20));
@@ -2330,7 +2326,7 @@ void NetplayWatchFast(bool fast, uint32_t frame, CpuContext* ctx) {
 // The camera the live view shows (RaceCameraMgr 0x809C19B8: +0x14 a camera a racer, +0x18 the
 // screens' cameras, +0x1C their count, +0x27 the focused racer), for the log: whose camera is on screen.
 void NetplayLogLiveCamera(const char* when) {
-    const uint32_t manager = Memory::Read32(0x809C19B8);
+    const uint32_t manager = Memory::Read32(MKW_GADDR(809C19B8));
     if (!NetplayGuestRam(manager)) return;
     const uint32_t count = Memory::Read32(manager + 0x1C);
     const uint32_t cameras = Memory::Read32(manager + 0x14);
@@ -2382,7 +2378,7 @@ void NetplayWatchSwitch(CpuContext* ctx, uint32_t holder) {
     ctx->gpr[5] = direction < 0 ? 1 : 0;
     Netplay_HudChangeFocus_80856b74(ctx);
     *ctx = saved;
-    const uint32_t driverMgr = Memory::Read32(0x809C2F38);  // DriverMgr::ChangeFocusedPlayer's (+0x1EC)
+    const uint32_t driverMgr = Memory::Read32(MKW_GADDR(809C2F38));  // DriverMgr::ChangeFocusedPlayer's (+0x1EC)
     RT_LOGF("netplay", "watch: %s racer: the HUD follows racer %u (driver focus %u, camera switch pending %u)\n",
             direction < 0 ? "previous" : "next", Memory::Read32(hud + 100),
             NetplayGuestRam(driverMgr) ? unsigned(Memory::Read8(driverMgr + 0x1EC)) : 0xFFu, unsigned(Memory::Read8(hud + 104)));
@@ -2412,7 +2408,7 @@ extern "C" void Netplay_HudChangeFocus_80856b74(CpuContext* ctx) {
         if (racer == current) break;
         if (!NetplayHumanRacer(racer) || finished(racer)) continue;
         Memory::Write8(hud + 104, 1);
-        const uint32_t driverMgr = Memory::Read32(0x809C2F38);
+        const uint32_t driverMgr = Memory::Read32(MKW_GADDR(809C2F38));
         if (NetplayGuestRam(driverMgr)) Memory::Write8(driverMgr + 0x1EC, uint8_t(racer));
         Memory::Write32(hud + 100, racer);
         break;
@@ -2540,7 +2536,7 @@ REGISTER_NATIVE_WRAPPER_AS(0x80521198, Netplay_HolderUpdate_80521198, "Netplay_H
 // 0x2). The race camera treated it as a watched racer: RaceCamera::Init links a camera to its kart
 // only when the racer's screen matches (a CPU racer has none), and the screen counted as a
 // spectator's (below). Both are presentation only; the race code never reads them.
-constexpr uint32_t kNetplayKartManager = 0x809C18F8;  // Kart::Manager*: karts at +0x20
+const uint32_t kNetplayKartManager = MKW_GADDR(809C18F8);  // Kart::Manager*: karts at +0x20
 constexpr uint32_t kNetplayCameraPlayer = 0x9C;       // RaceCamera: s8 racer
 constexpr uint32_t kNetplayKartCamera = 0x24;         // Kart pointers: RaceCamera*
 constexpr uint32_t kNetplayKartSettings = 0x4;        // Kart pointers: settings*, flags at +0x14
@@ -2610,7 +2606,7 @@ class NetplayLiveViewGameType {
 public:
     NetplayLiveViewGameType() {
         if (!NetplayWatchCameras()) return;
-        racedata_ = Memory::Read32(0x809BD728);
+        racedata_ = Memory::Read32(MKW_GADDR(809BD728));
         if (!NetplayGuestRam(racedata_)) {
             racedata_ = 0;
             return;
@@ -2665,7 +2661,7 @@ REGISTER_NATIVE_WRAPPER_AS(0x8064A298, Netplay_LiveViewWaitingUpdate_8064a298, "
 // agrees without it), so a watcher skips it when there is nothing to call.
 extern "C" void Netplay_KumoCameraEffect_807b09f0(CpuContext* ctx) {
     if (g_watching) {
-        const uint32_t mgr = Memory::Read32(0x809C19B8);
+        const uint32_t mgr = Memory::Read32(MKW_GADDR(809C19B8));
         const uint32_t list = NetplayGuestRam(mgr) ? Memory::Read32(mgr + 0x18) : 0;
         const uint32_t object = NetplayGuestRam(list) ? Memory::Read32(list) : 0;
         const uint32_t vtable = NetplayGuestRam(object) ? Memory::Read32(object) : 0;
@@ -2684,9 +2680,9 @@ REGISTER_NATIVE_WRAPPER_AS(0x807B09F0, Netplay_KumoCameraEffect_807b09f0, "Netpl
 void NetplayCameraLog(uint32_t frame) {
     static const bool log = std::getenv("MKW100_NETPLAY_CAMERA_LOG") != nullptr;
     if (!log || frame % 300 != 0) return;
-    const uint32_t racedata = Memory::Read32(0x809BD728);
-    const uint32_t mgr = Memory::Read32(0x809C19B8);
-    const uint32_t mover = Memory::Read32(0x809C1998);
+    const uint32_t racedata = Memory::Read32(MKW_GADDR(809BD728));
+    const uint32_t mgr = Memory::Read32(MKW_GADDR(809C19B8));
+    const uint32_t mover = Memory::Read32(GuestRegion::Translate(0x809C1998u));
     std::string line = "camera-log f" + std::to_string(frame);
     char text[160];
     std::snprintf(text, sizeof(text), " cameraMode %u gameMode %u hud0 %u mover 0x%08X(vt 0x%08X) mgr 0x%08X",
@@ -2750,7 +2746,7 @@ struct NetplayOwnTypeSwap {
     // swapType false: only the local player numbers (+0x5), for code that also caches the type.
     explicit NetplayOwnTypeSwap(bool type = true) : swapType(type) {
         if (active || !g_netplayRequested || g_netplaySlot == Netplay::LocalRacer()) return;
-        const uint32_t racedata = Memory::Read32(PlayerSlots::kRacedataGlobal);
+        const uint32_t racedata = Memory::Read32(MKW_GADDR(809BD728));
         if (!NetplayGuestRam(racedata)) return;
         const uint32_t scenario = racedata + PlayerSlots::kScenarioOffsets[0];
         real = PlayerSlots::PlayerAddress(racedata, scenario, Netplay::LocalRacer());
@@ -2804,8 +2800,8 @@ extern "C" void Netplay_NameBalloonInfo_807f0044(CpuContext* ctx) {
         NetplayViewLog("balloon", &viewLogCount, swap, 0);
         MKW_GUEST_NEXT(807F0044)(ctx);
     }
-    constexpr uint32_t kCharaNamePane = 0x808A9F56;  // "chara_name"
-    NetplayRacerNameOnPane(ctx, balloon, kCharaNamePane, racer, "name balloon");
+    constexpr uint32_t kCharaNamePanePal = 0x808A9F56;  // "chara_name"
+    NetplayRacerNameOnPane(ctx, balloon, GuestRegion::Translate(kCharaNamePanePal), racer, "name balloon");
     TeamUiBalloonTint(ctx, balloon, racer);
 }
 REGISTER_NATIVE_WRAPPER_AS(0x807F0044, Netplay_NameBalloonInfo_807f0044, "Netplay_NameBalloonInfo_807f0044");
@@ -2997,8 +2993,8 @@ REGISTER_NATIVE_WRAPPER_AS(0x806B37CC, Netplay_EffectsGessoVisibility_806b37cc, 
 // "chara_name" pane; play-test 15.12.2026: "the name tags read as a regular CPU's name").
 void NetplayRacerNameOnPane(CpuContext* ctx, uint32_t control, uint32_t pane, uint32_t racer, const char* what);
 void NetplayResultName(CpuContext* ctx, uint32_t control, uint32_t racer) {
-    constexpr uint32_t kNamePane = 0x808AA39F;  // "player_name" (local_vs.cpp's results rows)
-    NetplayRacerNameOnPane(ctx, control, kNamePane, racer, "results");
+    constexpr uint32_t kNamePanePal = 0x808AA39F;  // "player_name" (local_vs.cpp's results rows)
+    NetplayRacerNameOnPane(ctx, control, GuestRegion::Translate(kNamePanePal), racer, "results");
 }
 void NetplayRacerNameOnPane(CpuContext* ctx, uint32_t control, uint32_t pane, uint32_t racer, const char* what) {
     if (!g_menuRace || racer == g_netplaySlot || racer >= g_netplayHumans || !g_netplayHuman[racer]) return;
@@ -3012,7 +3008,7 @@ void NetplayRacerNameOnPane(CpuContext* ctx, uint32_t control, uint32_t pane, ui
     for (uint32_t i = 0; i < 0xC4; i += 4) Memory::Write32(info + i, 0);
     ctx->gpr[1] = info - 0x80;
     ctx->gpr[3] = control; ctx->gpr[4] = pane; ctx->gpr[5] = bmg; ctx->gpr[6] = info;
-    InvokeIndirectCpu(0x8063DCBCu, ctx);  // LayoutUIControl::SetTextBoxMessage
+    InvokeIndirectCpu(MKW_GADDR(8063DCBC), ctx);  // LayoutUIControl::SetTextBoxMessage
     *ctx = saved;
     static uint32_t logged = 0;
     if (logged < 48) {
@@ -3049,7 +3045,8 @@ REGISTER_NATIVE_WRAPPER_AS(0x807F5FEC, Netplay_ResultFill_807f5fec, "Netplay_Res
 // CtrlRace2DMapCharacter::InitSelf: when the race's pages are built, each minimap marker takes the
 // "player" look by its racer's local player number (joiner-e, joiner-f: the joiner's marker was the
 // host's; a native wrapper on InitSelf never ran).
-constexpr uint32_t kNetplayMapUpdate = 0x807EB250, kNetplayMapPosition = 0x807EB3CC, kNetplayMapInit = 0x807EAECC;
+const uint32_t kNetplayMapUpdate = MKW_GADDR(807EB250), kNetplayMapPosition = MKW_GADDR(807EB3CC),
+               kNetplayMapInit = MKW_GADDR(807EAECC);
 constexpr uint32_t kNetplayMapUpdateNative = 0x819FF210, kNetplayMapPositionNative = 0x819FF214,
                    kNetplayMapInitNative = 0x819FF218;
 extern "C" void Netplay_MapUpdate(CpuContext* ctx) {
